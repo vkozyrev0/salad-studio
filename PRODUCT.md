@@ -49,7 +49,7 @@ The name is **Salad Studio**. The palette and type tokens are a single tested so
 ## Evidence on Hand
 
 - Test suites: 1255 Python tests, the root structural checks, 18 Klein tests, and the page's Vitest suite; CI is `.github/workflows/checks.yml`.
-- Playbooks in `docs/workflow/`: deployment (23), the Klein handoff (21), the 2026-09-21 Klein group record (15), live findings (14), two-body anatomy research (22), and the CLI/operations guide (24).
+- Playbooks in `docs/workflow/`: deployment (23), the Klein handoff (21), the 2026-09-21 Klein group record (15), live findings (14), two-body anatomy research (22), and the CLI/operations guide (24), and the CLI scenarios guide (25).
 - Shipped defaults in `salad_studio/studio-metadata.json`; face prompts in `face_prompt_pack.json`; the local model cache in `model_catalog.py`.
 
 Absent, and not to be fabricated: customers, testimonials, benchmarks, pricing, licensing claims, and marketing copy. The art tree itself lives outside this repo.

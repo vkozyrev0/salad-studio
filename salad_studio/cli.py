@@ -825,8 +825,20 @@ def _run_generate(args: list[str]) -> int:
     if raw is None:
         return _error("preflight_unavailable", "generate preflight requires --request-file in this build", args)
     request = json.loads(raw)
-    # set editor JSON then generate via existing actions (page/shared state sequence)
-    client.action("editor", "set_json", {"json": json.dumps(request)})
+    if not isinstance(request, dict):
+        raise Usage("request file must contain a JSON object")
+    view = client.action("editor", "view", {})
+    if isinstance(view, dict) and view.get("errorDetail"):
+        return _action_from_reply(view, args)
+    state = (view.get("state") if isinstance(view, dict) else {}) or {}
+    try:
+        rev = int(state.get("rev") or 0)
+    except (TypeError, ValueError):
+        rev = 0
+    # editor.set_json needs the text and the revision it was typed into.
+    seeded = client.action("editor", "set_json", {"text": raw, "base": rev})
+    if isinstance(seeded, dict) and seeded.get("errorDetail"):
+        return _action_from_reply(seeded, args)
     reply = _invoke_action(client, "shell", "generate", {}, args)
     return _action_from_reply(reply, args)
 

@@ -92,6 +92,8 @@ python sacli.py call config.make_profile_for_vast --json
 
 Provider notes: prefer non-China hosts if Docker Hub image pulls stall; the daemon log is the source of truth for layer progress. Destroy with `config.destroy_instance --args '{"row_key":"..."}' --confirm yes --json`; Vast's delete endpoint is the v0 path.
 
+Full worked scenarios from auth to Vast.ai rental and image generation are in [the CLI scenarios guide](25-salad-studio-cli-scenarios.md).
+
 ## Verification examples
 
 ```powershell

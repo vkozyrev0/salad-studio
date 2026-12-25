@@ -47,7 +47,7 @@ See [the CLI guide](docs/workflow/24-salad-studio-cli.md) for authentication, co
 Tests are `unittest`. Run the commands separately:
 
 ```
-python -m unittest discover -s tests -p "test_*.py"    # 1263 tests, ~35 s
+python -m unittest discover -s tests -p "test_*.py"    # 1264 tests, ~35 s
 python test_salad_comfy_live_findings.py               # root structural checks
 cd salad_klein && python -m unittest discover -p "test_*.py"   # 18 tests
 cd ui && npx ng test                                   # the page's own tests
@@ -88,7 +88,7 @@ cannot run still finishes with the original plate and a note saying why.
 | `ui/` | The Angular page. The server builds `ui/dist/` when its source changes; `cd ui && npx ng build` makes the same build by hand. |
 | `tests/` | The suite, one module per area. |
 | `salad_klein/` | Docker image, `prefetch.py`, and Klein recipes; [`salad_klein/README.md`](salad_klein/README.md) is the short form. |
-| `docs/workflow/` | Six playbooks: [23](docs/workflow/23-salad-container-group-deployment.md) deployment, [21](docs/workflow/21-klein-image-handoff.md) the Klein handoff, [15](docs/workflow/15-salad-flux2-klein-group.md) the 2026-09-21 Klein group record, [14](docs/workflow/14-salad-comfy-live-findings.md) live findings, [22](docs/workflow/22-two-body-correctness-research.md) anatomy research, [24](docs/workflow/24-salad-studio-cli.md) CLI guide. The graph pane is in [the manual](salad_studio/README.md#prompt-graph-pane-drawn-from-the-model). |
+| `docs/workflow/` | Seven playbooks: [23](docs/workflow/23-salad-container-group-deployment.md) deployment, [21](docs/workflow/21-klein-image-handoff.md) the Klein handoff, [15](docs/workflow/15-salad-flux2-klein-group.md) the 2026-09-21 Klein group record, [14](docs/workflow/14-salad-comfy-live-findings.md) live findings, [22](docs/workflow/22-two-body-correctness-research.md) anatomy research, [24](docs/workflow/24-salad-studio-cli.md) CLI guide, [25](docs/workflow/25-salad-studio-cli-scenarios.md) CLI scenarios. The graph pane is in [the manual](salad_studio/README.md#prompt-graph-pane-drawn-from-the-model). |
 | `model_catalog.py` | Local LoRA and checkpoint cache. `fetch-klein --stage` warms the Docker build. |
 | `salad_gen.py` | One-shot SaladCloud ComfyUI Flux generate. |
 | `salad_probe_klein.py` | Klein face, body and event probes. The studio imports its request builder, so this one is product code. |

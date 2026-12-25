@@ -190,6 +190,33 @@ class CliTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("--confirm", (err + out).lower())
 
+    def test_generate_seeds_editor_with_text_and_base_revision(self):
+        class FakeClient:
+            def __init__(self):
+                self.calls = []
+            def action(self, page, action, args=None, **kwargs):
+                self.calls.append((page, action, args, kwargs))
+                if (page, action) == ("editor", "view"):
+                    return {"ok": True, "state": {"rev": 7}}
+                if (page, action) == ("editor", "set_json"):
+                    return {"ok": True, "state": {"rev": 8}}
+                if (page, action) == ("shell", "generate"):
+                    return {"ok": True, "effects": [], "pending": True, "id": "a1"}
+                return {"ok": True}
+
+        fake = FakeClient()
+        req = self.root / "request.json"
+        req.write_text(json.dumps({"prompt": {"1": {"class_type": "X"}}}), encoding="utf-8")
+        with mock.patch.object(cli, "_make_client", return_value=fake):
+            rc, out, _ = self._run(["generate", "--request-file", str(req), "--json"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(json.loads(out)["ok"])
+        self.assertEqual(fake.calls[0][0:2], ("editor", "view"))
+        self.assertEqual(fake.calls[1][0:2], ("editor", "set_json"))
+        self.assertEqual(fake.calls[1][2]["base"], 7)
+        self.assertIn('"prompt"', fake.calls[1][2]["text"])
+        self.assertEqual(fake.calls[2][0:2], ("shell", "generate"))
+
     def test_auth_show_and_set_with_temp_root(self):
         with mock.patch.dict(os.environ, {"SACLI_STORE_ROOT": str(self.root)}):
             rc, out, _ = self._run(["auth", "show", "--json"])

@@ -152,6 +152,44 @@ class CliTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("page", err.lower())
 
+    def test_confirm_modes_and_token(self):
+        class FakeClient:
+            def __init__(self):
+                self.calls = []
+            def action(self, page, action, args=None, **kwargs):
+                self.calls.append((page, action, args, kwargs))
+                if kwargs.get("confirm") == "tok1":
+                    return {"ok": True, "effects": [], "state": {"done": True}}
+                if kwargs.get("confirm") == "tok2":
+                    return {"ok": True, "effects": [], "state": {"done": True}}
+                return {"ok": True, "effects": [{"kind": "confirm", "token": "tok1"}], "state": {}}
+
+        fake = FakeClient()
+        with mock.patch.object(cli, "_make_client", return_value=fake):
+            rc, out, _ = self._run(["call", "config.rent_offer", "--args", '{"image":"x"}', "--json"])
+        self.assertEqual(rc, 3)
+        rec = json.loads(out)
+        self.assertEqual(rec["outcome"], "confirmation_required")
+        self.assertEqual(rec["data"]["confirmations"][0]["token"], "tok1")
+        self.assertEqual(len(fake.calls), 1)
+
+        fake = FakeClient()
+        with mock.patch.object(cli, "_make_client", return_value=fake):
+            rc, out, _ = self._run(["call", "config.rent_offer", "--args", '{"image":"x"}', "--confirm", "yes", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(json.loads(out)["ok"])
+        self.assertEqual([c[3].get("confirm") for c in fake.calls], [None, "tok1"])
+
+        fake = FakeClient()
+        with mock.patch.object(cli, "_make_client", return_value=fake):
+            rc, out, _ = self._run(["call", "config.rent_offer", "--args", '{"image":"x"}', "--confirm-token", "tok2", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(fake.calls[0][3].get("confirm"), "tok2")
+
+        rc, out, err = self._run(["call", "config.rent_offer", "--confirm", "bogus", "--json"])
+        self.assertEqual(rc, 2)
+        self.assertIn("--confirm", (err + out).lower())
+
     def test_auth_show_and_set_with_temp_root(self):
         with mock.patch.dict(os.environ, {"SACLI_STORE_ROOT": str(self.root)}):
             rc, out, _ = self._run(["auth", "show", "--json"])

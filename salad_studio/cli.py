@@ -93,14 +93,55 @@ def _error(kind: str, message: str, args: list[str], **fields: Any) -> int:
     return _emit(rec, args)
 
 
+def _confirm_effects(reply: dict[str, Any]) -> list[dict[str, Any]]:
+    return [e for e in (reply.get("effects") or []) if isinstance(e, dict) and e.get("kind") == "confirm"]
+
+
+def _confirm_mode(args: list[str]) -> str:
+    if "--confirm" not in args:
+        return "no"
+    value = _option_value(args, "--confirm")
+    if value is None:
+        raise Usage("--confirm needs one of: yes, no, all")
+    mode = str(value).strip().lower()
+    if mode not in ("yes", "no", "all"):
+        raise Usage("--confirm must be yes, no, or all")
+    return mode
+
+
+def _invoke_action(client: cli_client.ApiClient, page: str, action: str, payload: dict[str, Any], args: list[str], *, credentials: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Call an action, redeeming confirm effects according to --confirm-token/--confirm."""
+    token = _option_value(args, "--confirm-token")
+    if token:
+        return client.action(page, action, payload, confirm=str(token), credentials=credentials)
+    mode = _confirm_mode(args)
+    reply = client.action(page, action, payload, credentials=credentials)
+    if mode == "no":
+        return reply
+    approvals = 0
+    seen: set[str] = set()
+    while True:
+        confirms = [e for e in _confirm_effects(reply) if str(e.get("token") or "") and str(e.get("token")) not in seen]
+        if not confirms:
+            return reply
+        if mode == "yes" and approvals >= 1:
+            return reply
+        if approvals >= 20:
+            return reply
+        token_value = str(confirms[0]["token"])
+        seen.add(token_value)
+        reply = client.action(page, action, payload, confirm=token_value, credentials=credentials)
+        approvals += 1
+
+
 def _action_from_reply(reply: dict[str, Any], args: list[str]) -> int:
     if isinstance(reply, dict) and reply.get("errorDetail"):
         env = reply["errorDetail"]
         rec = cli_format.result_record(ok=False, outcome="failed", error=env, correlation_id=reply.get("correlation_id"))
         return _emit(rec, args)
-    if isinstance(reply, dict) and reply.get("effects"):
-        confirms = [e for e in reply["effects"] if isinstance(e, dict) and e.get("kind") == "confirm"]
-        if confirms and "--confirm" not in args and "--confirm-token" not in args:
+    if isinstance(reply, dict):
+        confirms = _confirm_effects(reply)
+        if confirms:
             rec = cli_format.result_record(ok=False, outcome="confirmation_required", data={"confirmations": confirms}, error=None)
             return _emit(rec, args)
     data = reply.get("result") if isinstance(reply, dict) and "result" in reply else reply
@@ -602,11 +643,7 @@ def _run_call(args: list[str]) -> int:
     if not isinstance(payload, dict):
         raise Usage("action arguments must be a JSON object")
     client = _make_client(args)
-    token = _option_value(args, "--confirm-token")
-    if token:
-        reply = client.action(page, action, payload, confirm=str(token), credentials=_credentials(args))
-        return _action_from_reply(reply, args)
-    reply = client.action(page, action, payload, credentials=_credentials(args))
+    reply = _invoke_action(client, page, action, payload, args, credentials=_credentials(args))
     return _action_from_reply(reply, args)
 
 
@@ -634,7 +671,7 @@ def _run_queue(args: list[str]) -> int:
         if not key:
             raise Usage(f"queue {sub} needs a job id")
         client = _make_client(args)
-        reply = client.action("queue", "select" if False else sub, {"key": key})
+        reply = _invoke_action(client, "queue", sub, {"key": key}, args)
         return _action_from_reply(reply, args)
     raise Usage(f"unknown queue sub-verb {sub}")
 
@@ -789,7 +826,7 @@ def _run_generate(args: list[str]) -> int:
     request = json.loads(raw)
     # set editor JSON then generate via existing actions (page/shared state sequence)
     client.action("editor", "set_json", {"json": json.dumps(request)})
-    reply = client.action("shell", "generate", {})
+    reply = _invoke_action(client, "shell", "generate", {}, args)
     return _action_from_reply(reply, args)
 
 

@@ -1420,7 +1420,9 @@ def replace_destroyed(
 
 
 def delete_url(contract_id: Any) -> str:
-    return f"{VAST_API}/instances/{contract_id}/"
+    # The v1 delete path answers 404 "Not found" for a live contract; the v0
+    # delete path answers 200 {"success": true} (verified live 2026-12-25).
+    return f"https://console.vast.ai/api/v0/instances/{contract_id}/"
 
 
 def delete_instance(

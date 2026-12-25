@@ -146,6 +146,10 @@ def _load_local() -> dict[str, str]:
 def _save_local(doc: dict[str, str]) -> Path:
     payload = {kind: str(doc.get(kind) or "") for kind, _l, _r in TOKEN_SPECS}
     atomic.write_text(LOCAL_PATH, json.dumps(payload, indent=2) + "\n")
+    try:
+        atomic.set_user_only(LOCAL_PATH)
+    except OSError:
+        pass
     return LOCAL_PATH
 
 
@@ -157,6 +161,10 @@ def write_migration_marker(*, source_path: str = "", cleared_kinds: list[str] | 
         "imported_at": __import__("time").time(),
     }
     atomic.write_text(TOKENS_MARKER_PATH, json.dumps(payload, indent=2) + "\n")
+    try:
+        atomic.set_user_only(TOKENS_MARKER_PATH)
+    except OSError:
+        pass
     return TOKENS_MARKER_PATH
 
 

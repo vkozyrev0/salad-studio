@@ -47,7 +47,7 @@ See [the CLI guide](docs/workflow/24-salad-studio-cli.md) for authentication, co
 Tests are `unittest`. Run the commands separately:
 
 ```
-python -m unittest discover -s tests -p "test_*.py"    # 1260 tests, ~35 s
+python -m unittest discover -s tests -p "test_*.py"    # 1263 tests, ~35 s
 python test_salad_comfy_live_findings.py               # root structural checks
 cd salad_klein && python -m unittest discover -p "test_*.py"   # 18 tests
 cd ui && npx ng test                                   # the page's own tests

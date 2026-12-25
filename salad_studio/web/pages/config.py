@@ -856,19 +856,6 @@ class ConfigController:
                 "body": f"Rent {vast.offer_label(offer)}? This spends money on your vast.ai account.",
             })
             return self.state()
-        if not ctx.confirmed:
-            ctx.effects.append({
-                "kind": "confirm",
-                "token": self.studio.issue_confirm("config", "replace_destroyed", {"criteria": criteria, "image": image}),
-                "title": "Replace destroyed Vast.ai instance",
-                "body": (f"Rent a replacement with GPU models {criteria.get('gpu_names')} up to "
-                         f"${criteria.get('max_price')}/hr using image {image}?"),
-                "target": {"profile": self.studio.profile.name, "provider": "vast", "resource_id": row.get("id")},
-                "offer": {"id": None, "gpu": ",".join(criteria.get("gpu_names") or []), "price": None,
-                          "ceiling": criteria.get("max_price")},
-                "image": image,
-            })
-            return self.state()
         bound_criteria = payload.get("criteria")
         if isinstance(bound_criteria, dict):
             criteria = bound_criteria

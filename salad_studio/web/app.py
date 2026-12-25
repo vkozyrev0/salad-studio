@@ -209,6 +209,11 @@ def run(port: int = 0, *, open_browser: bool = True, dist: Path | None = DIST, l
     # missing build would otherwise answer that request instead of the page.
     if dist is not None and build_page():
         print("Salad Studio: built the page in ui/dist", flush=True)
+    try:
+        import tokens
+        tokens.migrate_legacy_token_file(remove_legacy=True)
+    except Exception as exc:  # noqa: BLE001 - migration must not stop startup
+        print(f"Salad Studio: token migration skipped: {type(exc).__name__}", flush=True)
     key = runtime.ensure_api_key()
     studio = build(dist=dist, api_key=key)
     studio.shell.launched_by = launched_by

@@ -65,6 +65,33 @@ Per-user state lives under `~/.config/salad/` (override with `SACLI_STORE_ROOT`)
 
 Upgrade is server-first: start the new server, verify `doctor`, then use the CLI. Rollback: run `sacli downgrade check --json`, list and hand over owned resources, stop the server, keep SQLite/lease/audit files, and restore the previous revision.
 
+## Vast.ai rent example
+
+```powershell
+python sacli.py server start --json
+python sacli.py call tokens.view --json
+python sacli.py call tokens.save_key --args '{"values":{"vast":"<key>"}}' --json
+python sacli.py call tokens.check_keys --args '{"kinds":["vast"]}' --json
+
+python sacli.py call config.view --json
+python sacli.py call config.search_offers --args '{"gpus":"RTX 5090"}' --json
+# search_offers is async: poll config.view until data.busy has no search_offers
+python sacli.py call config.select_offer --args '{"index":0}' --json
+
+# Use one of data.state.images.tags from config.view
+python sacli.py call config.rent_offer --args '{"image":"docker.io/vkozyrev0/eldermark-klein:comfy0.35-api1.19.2-prefetch6-klein"}' --confirm yes --json
+
+# rent_offer waits up to ~5 min for an endpoint; a loading instance may still be created
+python sacli.py call config.fetch_vast --json
+python sacli.py call config.view --json
+
+# Once the row has a real http:// endpoint (not #<id>), select it and make a profile
+python sacli.py call config.select_vast --args '{"index":2}' --json
+python sacli.py call config.make_profile_for_vast --json
+```
+
+Provider notes: prefer non-China hosts if Docker Hub image pulls stall; the daemon log is the source of truth for layer progress. Destroy with `config.destroy_instance --args '{"row_key":"..."}' --confirm yes --json`; Vast's delete endpoint is the v0 path.
+
 ## Verification examples
 
 ```powershell

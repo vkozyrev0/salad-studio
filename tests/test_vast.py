@@ -1051,6 +1051,7 @@ class VastDeleteContractTest(unittest.TestCase):
         out = vast.delete_instance("secret", 9, sender=sender)
         self.assertEqual(out["outcome"], "provider_confirmed")
         self.assertEqual(seen[0].get_method(), "DELETE")
+        self.assertIn("/api/v0/instances/9/", seen[0].full_url)
         self.assertIn("Bearer secret", seen[0].headers.get("Authorization"))
         self.assertEqual(vast.delete_instance("secret", 9, sender=lambda r, t: (404, b""))["outcome"], "already_absent")
 

@@ -46,6 +46,20 @@ class CliClientTest(unittest.TestCase):
             bad.action("server", "status", {})
         self.assertEqual(caught.exception.kind, "unauthorized")
 
+    def test_stale_runtime_record_is_removed_and_live_record_is_detected(self):
+        import os
+        stale = self.root / "stale-runtime.json"
+        runtime.write_runtime_record({"port": 1, "pid": 999999, "version": "0.1.0", "schema_version": 1}, stale)
+        with mock.patch.object(runtime, "runtime_record_path", return_value=stale):
+            self.assertIsNone(cli_client.live_runtime_record())
+            self.assertFalse(stale.is_file())
+        live = self.root / "live-runtime.json"
+        runtime.write_runtime_record({"port": self.made.port, "pid": os.getpid(), "version": "0.1.0", "schema_version": 1}, live)
+        with mock.patch.object(runtime, "runtime_record_path", return_value=live):
+            rec = cli_client.live_runtime_record()
+            self.assertIsNotNone(rec)
+            self.assertEqual(rec["port"], self.made.port)
+
     def test_local_queue_and_profile_reads(self):
         self.assertIsInstance(cli_client.queue_rows(), list)
         self.assertIsInstance(cli_client.profile_rows(), list)

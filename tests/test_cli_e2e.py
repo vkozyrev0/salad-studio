@@ -52,6 +52,17 @@ class CliE2ETest(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertIsInstance(json.loads(out.strip().splitlines()[-1])["data"], list)
 
+    def test_confirm_yes_redeems_over_http(self):
+        rc, out, err = self._run_cli([
+            "call", "config.set_replace_policy",
+            "--args", '{"enabled": true, "max_price": 1.5}',
+            "--confirm", "yes", "--json",
+        ])
+        self.assertEqual(rc, 0, err)
+        rec = json.loads(out.strip().splitlines()[-1])
+        self.assertTrue(rec["ok"], rec)
+        self.assertEqual(rec["outcome"], "success")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -36,6 +37,46 @@ def runtime_record() -> dict[str, Any] | None:
     return runtime.read_runtime_record()
 
 
+def server_alive(record: dict[str, Any] | None = None, *, timeout: float = 1.5) -> bool:
+    """Whether a runtime record points at a live studio server with that pid."""
+    rec = record if record is not None else runtime.read_runtime_record()
+    if not isinstance(rec, dict) or not rec.get("port"):
+        return False
+    port = int(rec["port"])
+    key = static_key()
+    body = json.dumps({"page": "server", "action": "identity", "args": {}}).encode("utf-8")
+    headers = {TOKEN_HEADER: key or "", "X-Studio-Channel": "cli", "Content-Type": "application/json"}
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/api/action", data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return False
+    if not isinstance(payload, dict) or not payload.get("ok"):
+        return False
+    ident = payload.get("result") if isinstance(payload.get("result"), dict) else payload.get("data")
+    if isinstance(ident, dict) and ident.get("pid") is not None:
+        try:
+            expected = rec.get("pid")
+            if expected is not None and int(expected) != int(ident.get("pid")):
+                return False
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
+def live_runtime_record(*, clean_stale: bool = True, timeout: float = 1.5) -> dict[str, Any] | None:
+    """The running server's record, removing a stale record when the pid/port is dead."""
+    rec = runtime.read_runtime_record()
+    if rec is None:
+        return None
+    if server_alive(rec, timeout=timeout):
+        return rec
+    if clean_stale:
+        runtime.remove_runtime_record()
+    return None
+
+
 def server_url(record: dict[str, Any] | None = None) -> str | None:
     override = (os.environ.get("SACLI_SERVER_URL") or "").strip().rstrip("/")
     if override:
@@ -60,7 +101,7 @@ class ApiClient:
             raise CliError("unreachable", "no running studio server; start one with `sacli server start`")
         body: dict[str, Any] = {"page": page, "action": action, "args": args or {}}
         if confirm:
-            body = {"confirm": confirm}
+            body = {"action": "confirm", "confirm": confirm}
             if credentials:
                 body["credentials"] = credentials
             if options:
@@ -163,7 +204,38 @@ def profile_rows() -> list[dict[str, Any]]:
     return out
 
 
-def start_server(*, port: int = 0) -> int:
-    cmd = [sys.executable, "-m", "salad_studio", "--headless"] if port == 0 else [sys.executable, "-m", "salad_studio", "--headless", "--port", str(port)]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    return int(proc.pid)
+def start_server(*, port: int = 0, timeout: float = 20.0) -> int:
+    """Spawn a headless studio server and wait until its runtime record answers."""
+    root = Path(__file__).resolve().parents[1]
+    cmd = [sys.executable, "-m", "salad_studio", "--headless"]
+    if port:
+        cmd += ["--port", str(port)]
+    log_path = runtime.path(runtime.SERVER_LOG_NAME)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_file = open(log_path, "a", encoding="utf-8")
+    try:
+        proc = subprocess.Popen(cmd, cwd=str(root), stdout=log_file, stderr=subprocess.STDOUT, text=True)
+    finally:
+        log_file.close()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            tail = ""
+            try:
+                tail = log_path.read_text(encoding="utf-8", errors="replace")[-600:]
+            except OSError:
+                pass
+            raise CliError("spawn_failed", f"studio server exited with code {proc.returncode}: {tail.strip()}")
+        rec = runtime.read_runtime_record()
+        if rec is not None and str(rec.get("pid")) == str(proc.pid) and server_alive(rec):
+            return int(proc.pid)
+        time.sleep(0.1)
+    try:
+        proc.terminate()
+        proc.wait(timeout=5)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    raise CliError("server_not_ready", f"studio server did not become ready within {timeout:g}s")

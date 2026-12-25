@@ -338,6 +338,13 @@ class TokenScopeAndMigrationTest(unittest.TestCase):
         self.assertEqual(tok.read_token("civitai"), "")
         self.assertFalse(tok.migrate_legacy_token_file(legacy))
 
+    def test_migrate_can_remove_legacy_plaintext_file(self):
+        legacy = self.root / "legacy-remove.json"
+        legacy.write_text('{"vast": "repo-vast"}', encoding="utf-8")
+        self.assertTrue(tok.migrate_legacy_token_file(legacy, remove_legacy=True))
+        self.assertFalse(legacy.exists())
+        self.assertEqual(tok.read_token("vast"), "repo-vast")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -719,7 +719,7 @@ def _run_profile(args: list[str]) -> int:
 def _run_doctor(args: list[str]) -> int:
     checks: list[dict[str, Any]] = []
     rec_path = runtime.runtime_record_path()
-    runtime_ok = rec_path.is_file() and runtime.read_runtime_record() is not None
+    runtime_ok = cli_client.live_runtime_record() is not None
     checks.append({"id": "lock_runtime", "status": "ok" if runtime_ok else "skipped", "detail": str(rec_path), "remediation": None})
     db_path = runtime.state_db_path()
     db_exists = db_path.is_file()
@@ -766,7 +766,7 @@ def _run_auth(args: list[str]) -> int:
             raw = sys.stdin.read()
         if not raw or not raw.strip():
             raise Usage("auth set needs the key from stdin, --api-key-file, or SACLI_API_KEY")
-        running = runtime.read_runtime_record() is not None
+        running = cli_client.live_runtime_record() is not None
         if running and "--restart" not in args:
             return _error("restart_required", "a server is running; pass --restart or stop it first", args)
         if running and "--restart" in args:
@@ -775,7 +775,7 @@ def _run_auth(args: list[str]) -> int:
             except Exception:
                 pass
         path = runtime.write_api_key(raw.strip())
-        running_after = runtime.read_runtime_record() is not None
+        running_after = cli_client.live_runtime_record() is not None
         if running_after and "--restart" in args:
             cli_client.start_server()
         data = {"path": str(path), "fingerprint": runtime.fingerprint(raw.strip())}
@@ -786,7 +786,7 @@ def _run_auth(args: list[str]) -> int:
 def _run_server(args: list[str]) -> int:
     sub = args[1] if len(args) > 1 else "status"
     if sub == "status":
-        rec = runtime.read_runtime_record()
+        rec = cli_client.live_runtime_record()
         data = {"running": rec is not None, "port": (rec or {}).get("port"), "pid": (rec or {}).get("pid"), "version": (rec or {}).get("version"), "schema_version": (rec or {}).get("schema_version"), "launched_by": (rec or {}).get("launched_by"), "uptime_s": None, "health": {}, "billing_risk": {}}
         return _emit(cli_format.result_record(ok=True, outcome="success", data=data), args)
     if sub == "attach":
@@ -795,16 +795,17 @@ def _run_server(args: list[str]) -> int:
         data = reply.get("result") or reply.get("data") or reply
         return _emit(cli_format.result_record(ok=bool(reply.get("ok", True)), outcome="success", data=data), args)
     if sub == "start":
-        rec = runtime.read_runtime_record()
+        rec = cli_client.live_runtime_record()
         if rec is not None:
-            return _emit(cli_format.result_record(ok=True, outcome="success", data={"ok": True, "action": "start", "state": "running"}), args)
+            return _emit(cli_format.result_record(ok=True, outcome="success", data={"ok": True, "action": "start", "state": "running", "pid": rec.get("pid"), "port": rec.get("port")}), args)
         port = int(_option_value(args, "--port", 0) or 0)
         pid = cli_client.start_server(port=port)
-        return _emit(cli_format.result_record(ok=True, outcome="success", data={"ok": True, "action": "start", "state": "running", "pid": pid}), args)
+        rec = cli_client.live_runtime_record()
+        return _emit(cli_format.result_record(ok=True, outcome="success", data={"ok": True, "action": "start", "state": "running", "pid": pid, "port": (rec or {}).get("port")}), args)
     if sub in ("stop", "restart"):
         client = _make_client(args)
         mode = "drain" if "--drain" in args else ("force" if "--force" in args else "refuse")
-        if mode == "refuse" and runtime.read_runtime_record() is None:
+        if mode == "refuse" and cli_client.live_runtime_record() is None:
             return _emit(cli_format.result_record(ok=True, outcome="success", data={"ok": True, "action": "stop", "state": "stopped"}), args)
         reply = client.action("server", "shutdown", {"mode": mode, "abandon": "--abandon" in args})
         data = reply.get("result") or reply.get("data") or reply

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "delete": {
-    "endpoint": "/api/v1/instances/{id}/",
+    "endpoint": "/api/v0/instances/{id}/",
     "method": "DELETE",
     "auth_header": "Authorization: Bearer <key>",
     "success_status": [
@@ -20,6 +20,6 @@
     "state_fields": []
   },
   "recorded_at": "2026-12-25",
-  "recorded_by": "design spike placeholder; verify live before Phase 2 exit gate",
+  "recorded_by": "live probe 2026-12-25: v1 DELETE returns 404 Not found; v0 DELETE returns 200 success",
   "expected_fallback": "alert_only"
 }

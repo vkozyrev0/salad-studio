@@ -119,5 +119,17 @@ class ReadingAKeyLeavesTheUserStoreAlone(unittest.TestCase):
         self.assertEqual(after, before, "reading a key wrote the shipped token store")
 
 
+class StoreRootOverrideTest(unittest.TestCase):
+    def test_store_root_override_moves_new_store_paths(self):
+        import os
+        from unittest import mock
+        import tokens
+        from salad_studio.web import runtime
+        target = Path(tempfile.gettempdir()) / "salad-root-override-test"
+        with mock.patch.dict(os.environ, {runtime.STORE_ROOT_ENV: str(target)}):
+            self.assertEqual(runtime.state_db_path(), target / "studio-state.sqlite3")
+            self.assertEqual(runtime.tokens_path(), target / "studio-tokens.json")
+
+
 if __name__ == "__main__":
     unittest.main()

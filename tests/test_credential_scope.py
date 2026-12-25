@@ -43,5 +43,26 @@ class CredentialScopeTest(unittest.TestCase):
         self.assertEqual(cs.resolve_with_chain("salad", lambda k: "stored", scope=scope), "stored")
 
 
+class ScopedProviderCallsTest(unittest.TestCase):
+    def test_comfy_import_passes_scope_to_civitai_fetch(self):
+        from unittest import mock
+        import comfy_import
+        scope = cs.create_scope("scc", {"civitai": "key"})
+        with mock.patch.object(comfy_import.ls, "fetch_civitai_image", return_value=None) as fetch:
+            with self.assertRaises(ValueError):
+                comfy_import.fetch_civitai_image_pastes("123", scope=scope)
+        fetch.assert_called_once_with("123", scope=scope)
+
+    def test_model_catalog_token_helpers_pass_scope(self):
+        from unittest import mock
+        import model_catalog
+        scope = cs.create_scope("mcc", {"civitai": "key", "huggingface": "hf"})
+        with mock.patch("salad_studio.tokens.read_token", return_value="v") as read:
+            self.assertEqual(model_catalog.civitai_token(scope=scope), "v")
+            self.assertEqual(model_catalog.hf_token(scope=scope), "v")
+        read.assert_any_call("civitai", scope=scope)
+        read.assert_any_call("huggingface", scope=scope)
+
+
 if __name__ == "__main__":
     unittest.main()

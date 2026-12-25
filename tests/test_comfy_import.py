@@ -3829,5 +3829,15 @@ class LocalLoraSearchIsConcurrent(unittest.TestCase):
         )
 
 
+class ScopedCivitaiImportTest(unittest.TestCase):
+    def test_fetch_pastes_forwards_scope(self):
+        import credential_scope as cs
+        scope = cs.create_scope("ci-test", {"civitai": "key"})
+        with patch.object(ci.ls, "fetch_civitai_image", return_value=None) as fetch:
+            with self.assertRaises(ValueError):
+                ci.fetch_civitai_image_pastes("123", scope=scope)
+        fetch.assert_called_once_with("123", scope=scope)
+
+
 if __name__ == "__main__":
     unittest.main()

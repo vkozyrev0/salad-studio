@@ -1040,5 +1040,20 @@ def _ctx(errors: list[str], s) -> object:
     return ctx
 
 
+class VastDeleteContractTest(unittest.TestCase):
+    def test_delete_contract_outcomes_and_headers(self):
+        fixture = json.loads((Path(__file__).resolve().parent / "fixtures" / "vast_delete_contract.json").read_text(encoding="utf-8"))
+        self.assertEqual(fixture["delete"]["method"], "DELETE")
+        seen = []
+        def sender(request, timeout):
+            seen.append(request)
+            return 200, b"{}"
+        out = vast.delete_instance("secret", 9, sender=sender)
+        self.assertEqual(out["outcome"], "provider_confirmed")
+        self.assertEqual(seen[0].get_method(), "DELETE")
+        self.assertIn("Bearer secret", seen[0].headers.get("Authorization"))
+        self.assertEqual(vast.delete_instance("secret", 9, sender=lambda r, t: (404, b""))["outcome"], "already_absent")
+
+
 if __name__ == "__main__":
     unittest.main()

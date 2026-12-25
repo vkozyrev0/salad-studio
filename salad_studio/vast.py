@@ -1417,3 +1417,35 @@ def replace_destroyed(
         tries=tries,
         interval=interval,
     )
+
+
+def delete_url(contract_id: Any) -> str:
+    return f"{VAST_API}/instances/{contract_id}/"
+
+
+def delete_instance(
+    key: str,
+    contract_id: Any,
+    *,
+    sender: Any | None = None,
+    timeout: int = TIMEOUT_S,
+) -> dict[str, Any]:
+    """Delete one Vast.ai instance by contract id.
+
+    Outcome mapping: 200/204 -> provider_confirmed, 404 -> already_absent,
+    transport/5xx/other -> outcome_unknown (never infer destroyed).
+    """
+    secret = str(key or "").strip()
+    if not secret:
+        return {"status": 0, "outcome": "outcome_unknown", "error": "no Vast.ai key"}
+    request = urllib.request.Request(delete_url(contract_id), headers=auth_headers(secret), method="DELETE")
+    send = sender or _send
+    try:
+        status, body = send(request, timeout)
+    except Exception as exc:
+        return {"status": 0, "outcome": "outcome_unknown", "error": str(exc)[:200]}
+    if int(status) in (200, 204):
+        return {"status": int(status), "outcome": "provider_confirmed", "error": ""}
+    if int(status) == 404:
+        return {"status": 404, "outcome": "already_absent", "error": ""}
+    return {"status": int(status), "outcome": "outcome_unknown", "error": _body_text(body)}

@@ -28,8 +28,8 @@ for p in (root, root / "salad_studio"):
 
 tmp = Path(tempfile.mkdtemp())
 
-import ai_helper, audit, comfy_import, credential_scope, image_deploy, profiles, prompt_history, request_json
-import salad_queue, state_db, studio_log, studio_meta, tokens, trace, vast
+import ai_helper, audit, comfy_import, credential_scope, image_deploy, profiles, prompt_history, provider_adapters, request_json
+import resource_leases, salad_queue, state_db, studio_log, studio_meta, tokens, trace, vast
 from salad_studio.web import runtime
 
 # --- import layer: build the Comfy graph the replica will run -------------

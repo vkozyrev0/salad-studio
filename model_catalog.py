@@ -786,18 +786,18 @@ def index_path() -> Path:
     return cache_root() / INDEX_NAME
 
 
-def civitai_token() -> str:
+def civitai_token(*, scope=None) -> str:
     """The Tokens tab's Civitai key. Local studio-tokens.json wins."""
     from salad_studio import tokens
 
-    return tokens.read_token("civitai")
+    return tokens.read_token("civitai", scope=scope)
 
 
-def hf_token() -> str:
+def hf_token(*, scope=None) -> str:
     """The Tokens tab's Hugging Face key. Local studio-tokens.json wins."""
     from salad_studio import tokens
 
-    return tokens.read_token("huggingface")
+    return tokens.read_token("huggingface", scope=scope)
 
 
 def empty_index() -> dict[str, Any]:

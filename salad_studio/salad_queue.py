@@ -283,17 +283,31 @@ def container_down_refusal(profile: str, gateway: str) -> str:
     )
 
 
-def request_checksum(request: Any) -> str:
-    """A stable digest of a request, so a repeated press can be recognised.
+_VOLATILE_REQUEST_KEYS = {
+    "correlation_id", "invocation_id", "idempotency_key", "ts", "timestamp",
+    "channel", "trace", "headers", "credentials",
+}
 
-    The request is canonicalised before hashing: dict key order and the
-    spacing of a re-serialised payload do not change the digest, so the same
-    plate built twice by two code paths compares equal. Anything the JSON
-    encoder cannot represent is stringified rather than dropped, which keeps
-    two different payloads apart instead of collapsing them onto one digest.
-    """
-    canonical = json.dumps(request, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+def _normalise_request(value: Any) -> Any:
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if str(key) in _VOLATILE_REQUEST_KEYS:
+                continue
+            out[str(key)] = _normalise_request(item)
+        return out
+    if isinstance(value, list):
+        return [_normalise_request(item) for item in value]
+    if isinstance(value, str):
+        return " ".join(value.split())
+    return value
+
+
+def request_checksum(request: Any) -> str:
+    """A stable secret-free canonical digest of a request (full SHA-256 hex)."""
+    canonical = json.dumps(_normalise_request(request), sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def reason_of(attempt: Attempt) -> str:
@@ -374,6 +388,7 @@ class Job:
     line: str = ""
     checksum: str = ""
     order: int = 0
+    operation_id: int | None = None
 
     @property
     def terminal(self) -> bool:
@@ -419,6 +434,7 @@ class SaladQueue:
         idle_stop_s: int | None = None,
         meta: dict[str, Any] | None = None,
         ledger_path: Path | None = None,
+        durable_engine: Any | None = None,
     ) -> None:
         self.on_log = on_log
         self._sleep = sleep or time.sleep
@@ -436,6 +452,7 @@ class SaladQueue:
         self.meta = meta
         # None means "keep the record in memory only".
         self.ledger_path = Path(ledger_path) if ledger_path is not None else None
+        self.durable_engine = durable_engine
         self._cond = threading.Condition()
         # Serializes snapshot + write, so a slower older snapshot cannot replace
         # a newer one and drop a record another thread just added.
@@ -538,6 +555,11 @@ class SaladQueue:
                 self._gateways[job.line] = gateway
             self._cond.notify_all()
             ahead = len(waiting) - 1
+        if self.durable_engine is not None:
+            try:
+                self.durable_engine.attach_job(job)
+            except Exception as exc:
+                self._log("warn", f"queue: durable persist failed for request {job.id}: {exc}")
         # Outside the lock: the log callback can block on the log sink, and the
         # refresh path may be waiting on this same lock.
         self._log(
@@ -870,6 +892,11 @@ class SaladQueue:
             self._finished = [row for row in self._finished if row["id"] != record["id"]]
             self._finished.append(record)
         self._save_ledger()
+        if self.durable_engine is not None and job.operation_id is not None:
+            try:
+                self.durable_engine.finish_job(job.operation_id, job.state, reason=job.reason, result=job.result.result if hasattr(job.result, "result") else None)
+            except Exception:
+                pass
 
     def finished(self) -> list[dict[str, Any]]:
         """The finished requests still inside the window, newest first.
@@ -905,6 +932,11 @@ class SaladQueue:
             job.status = int(result.status)
             job.accepted = bool(result.accepted)
             job.outcome = classify(result)
+            if self.durable_engine is not None and job.operation_id is not None:
+                try:
+                    self.durable_engine.record_attempt(job.operation_id, result, job_state="accepted" if result.accepted else "")
+                except Exception:
+                    pass
             job.result = result
             action = next_action(job.outcome, number, max_attempts=self.max_attempts)
             if action == ACCEPT:
@@ -1107,3 +1139,211 @@ def shared() -> SaladQueue:
     if _SHARED is None:
         _SHARED = SaladQueue()
     return _SHARED
+
+
+class SqliteJobStore:
+    """Durable job/spec repository over state_db (Phase 2 queue seam)."""
+    def __init__(self, conn) -> None:
+        self.conn = conn
+
+    def persist_spec(self, request: Any) -> str:
+        import state_db
+        checksum = request_checksum(request)
+        self.conn.execute(
+            "INSERT OR IGNORE INTO job_specs(checksum, spec_json, created_at, retention_until) VALUES(?,?,?,?)",
+            (checksum, json.dumps(_normalise_request(request), sort_keys=True, separators=(",", ":"), default=str), time.time(), None),
+        )
+        self.conn.commit()
+        return checksum
+
+    def enqueue(self, request: Any, *, profile: str = "", line: str = "", origin: str = "cli", idempotency_key: str | None = None) -> dict[str, Any]:
+        import state_db
+        checksum = self.persist_spec(request)
+        op_id = state_db.insert_operation(self.conn, "job", state="queued", origin=origin)
+        now = time.time()
+        self.conn.execute(
+            "INSERT INTO jobs(operation_id, profile, line, checksum, state, phase, origin, attempts, accepted_flag, idempotency_key, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (op_id, profile, line, checksum, "queued", "queued", origin, 0, 0, idempotency_key, now, now),
+        )
+        self.conn.commit()
+        return self.get(op_id) or {}
+
+    def get(self, job_id: int) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM jobs WHERE operation_id=?", (int(job_id),)).fetchone()
+        return dict(row) if row else None
+
+    def load_spec(self, checksum: str) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT spec_json FROM job_specs WHERE checksum=?", (checksum,)).fetchone()
+        if not row:
+            return None
+        return json.loads(row[0])
+
+    def set_state(self, job_id: int, state: str, *, reason: str = "", result_path: str | None = None, finished_at: float | None = None) -> dict[str, Any] | None:
+        now = time.time()
+        self.conn.execute(
+            "UPDATE jobs SET state=?, reason=?, result_path=COALESCE(?, result_path), finished_at=COALESCE(?, finished_at), updated_at=? WHERE operation_id=?",
+            (state, reason, result_path, finished_at, now, int(job_id)),
+        )
+        self.conn.execute("UPDATE operations SET state=?, updated_at=?, finished_at=COALESCE(?, finished_at) WHERE id=?", (state, now, finished_at, int(job_id)))
+        self.conn.commit()
+        return self.get(job_id)
+
+    def list_jobs(self, *, state: str | None = None) -> list[dict[str, Any]]:
+        if state is None:
+            rows = self.conn.execute("SELECT * FROM jobs ORDER BY operation_id").fetchall()
+        else:
+            rows = self.conn.execute("SELECT * FROM jobs WHERE state=? ORDER BY operation_id", (state,)).fetchall()
+        return [dict(r) for r in rows]
+
+
+class DurableQueueEngine:
+    """Durable queue/lease/adapter integration seam over SQLite."""
+    def __init__(self, conn, *, adapters: dict[str, Any] | None = None, profiles_provider: Any | None = None, now: Any | None = None) -> None:
+        self.conn = conn
+        self.store = SqliteJobStore(conn)
+        self.leases = __import__("resource_leases").LeaseRepository(conn)
+        self.now = now or time.time
+        if adapters is None:
+            import provider_adapters as pa
+            adapters = pa.adapters()
+        self.adapters = dict(adapters)
+        self.profiles_provider = profiles_provider
+        self._job_owner: dict[int, int] = {}
+
+    def attach_job(self, job: Job) -> int:
+        op_id = self.store.enqueue(job.request, profile=job.line, line=job.line, origin="ui", idempotency_key=None).get("operation_id")
+        if op_id is not None:
+            job.operation_id = int(op_id)
+            self._job_owner[int(job.id)] = int(op_id)
+        return int(op_id or 0)
+
+    def profiles_map(self) -> dict[str, Any]:
+        if self.profiles_provider is not None:
+            return self.profiles_provider()
+        import profiles as profiles_mod
+        return profiles_mod.load_all()
+
+    def candidate_targets(self, request: Any, profiles_map: dict[str, Any] | None = None) -> list[Any]:
+        mapping = profiles_map if profiles_map is not None else self.profiles_map()
+        out = []
+        for key in sorted(self.adapters):
+            adapter = self.adapters[key]
+            if "probe" not in adapter.capabilities() and "ensure_start" not in adapter.capabilities() and "rent" not in adapter.capabilities():
+                continue
+            for target in adapter.matches(request, mapping):
+                out.append(target)
+        def score(t):
+            return (0 if getattr(t, "profile", "") == str((request or {}).get("profile") or "") else 1, str(getattr(t, "profile", "")), str(getattr(t, "resource_id", "")))
+        return sorted(out, key=score)
+
+    def resolve_target(self, request: Any, profiles_map: dict[str, Any] | None = None):
+        candidates = self.candidate_targets(request, profiles_map)
+        return candidates[0] if candidates else None
+
+    def resolve_and_bind(self, operation_id: int, *, profiles_map: dict[str, Any] | None = None):
+        job = self.store.get(operation_id)
+        if job is None:
+            raise KeyError(f"unknown job {operation_id}")
+        spec = self.store.load_spec(str(job.get("checksum") or "")) or {}
+        target = self.resolve_target(spec, profiles_map)
+        if target is None:
+            self.store.set_state(operation_id, "waiting_for_target", reason="no capable target")
+            self.conn.execute("UPDATE jobs SET wait_deadline=? WHERE operation_id=?", (self.now() + 1800, operation_id))
+            self.conn.commit()
+            return None
+        self.conn.execute("UPDATE jobs SET target_resource_id=?, phase='target' WHERE operation_id=?", (str(target.resource_id), operation_id))
+        self.conn.execute("UPDATE operations SET target_resource_id=?, provider_id=? WHERE id=?", (str(target.resource_id), str(target.provider), operation_id))
+        self.conn.commit()
+        if job.get("state") == "waiting_for_target":
+            self.store.set_state(operation_id, "queued")
+        return target
+
+    def record_attempt(self, operation_id: int, attempt: Attempt, *, job_state: str = "") -> dict[str, Any] | None:
+        attempt = as_attempt(attempt)
+        job = self.store.get(operation_id)
+        if job is None:
+            return None
+        attempts = int(job.get("attempts") or 0) + 1
+        if attempt.accepted:
+            state = "running"
+            if job_state == "succeeded" or job.get("state") == "succeeded":
+                state = "succeeded"
+            failure = "success"
+        elif int(attempt.status or 0) in (0, 502, 503, 520, 521, 522, 523):
+            state = "queued" if attempts < MAX_ATTEMPTS else "failed"
+            failure = "no_contact"
+        elif int(attempt.status or 0) in (504, 524) and not attempt.accepted:
+            state = "interrupted_unknown"
+            failure = "sent_unanswered"
+        else:
+            state = "failed"
+            failure = "payload_error"
+            if job.get("accepted_flag"):
+                failure = "accepted_error"
+        now = self.now()
+        self.conn.execute(
+            "INSERT INTO attempts(job_id, attempt_no, failure_class, provider_status, reason) VALUES(?,?,?,?,?)",
+            (operation_id, attempts, failure, int(attempt.status or 0), str(attempt.error or "")[:300]),
+        )
+        self.conn.execute(
+            "UPDATE jobs SET attempts=?, accepted_flag=CASE WHEN ? THEN 1 ELSE accepted_flag END, state=?, reason=?, updated_at=?, finished_at=CASE WHEN ? IN ('succeeded','failed','cancelled','interrupted_unknown') THEN ? ELSE finished_at END WHERE operation_id=?",
+            (attempts, 1 if attempt.accepted else 0, state, str(attempt.error or "")[:300], now, state, now, operation_id),
+        )
+        self.conn.execute(
+            "UPDATE operations SET state=?, error_json=?, updated_at=?, finished_at=CASE WHEN ? IN ('succeeded','failed','cancelled','interrupted_unknown') THEN ? ELSE finished_at END WHERE id=?",
+            (state, json.dumps({"message": str(attempt.error or "")}) if attempt.error else None, now, state, now, operation_id),
+        )
+        self.conn.commit()
+        return self.store.get(operation_id)
+
+    def finish_job(self, operation_id: int, job_state: str, *, reason: str = "", result: Any = None) -> dict[str, Any] | None:
+        mapping = {"accepted": "succeeded", "failed": "failed", "cancelled": "cancelled", "running": "running", "pending": "queued"}
+        state = mapping.get(str(job_state), str(job_state))
+        row = self.store.set_state(operation_id, state, reason=reason, finished_at=(self.now() if state in ("succeeded", "failed", "cancelled", "interrupted_unknown") else None))
+        if row and row.get("idempotency_key"):
+            try:
+                self.conn.execute("UPDATE idempotency SET outcome_json=?, result_projection_json=? WHERE key=?", (json.dumps({"state": state, "reason": reason}, default=str), json.dumps(result, default=str) if result is not None else None, row["idempotency_key"]))
+                self.conn.commit()
+            except Exception:
+                pass
+        return row
+
+    def enqueue_idempotent(self, request: Any, *, action: str = "shell.generate", idempotency_key: str | None = None, profile: str = "", line: str = "", origin: str = "cli") -> dict[str, Any]:
+        import uuid
+        key = str(idempotency_key or f"{uuid.uuid4()}:{action}:0")
+        checksum = request_checksum(request)
+        existing = self.conn.execute("SELECT * FROM idempotency WHERE key=?", (key,)).fetchone()
+        if existing is not None:
+            if existing["action"] != action or existing["checksum"] != checksum:
+                raise ValueError("idempotency_conflict")
+            job = self.store.get(int(existing["operation_id"])) if existing["operation_id"] is not None else None
+            return {"duplicate": True, "original_expired": existing["operation_id"] is None, "job": job, "operation_id": existing["operation_id"], "idempotency_key": key}
+        job = self.store.enqueue(request, profile=profile or line, line=line or profile, origin=origin, idempotency_key=key)
+        self.conn.execute(
+            "INSERT INTO idempotency(key, operation_id, action, checksum, created_at, retention_until) VALUES(?,?,?,?,?,?)",
+            (key, job["operation_id"], action, checksum, self.now(), self.now() + __import__("studio_meta").IDEMPOTENCY_RETENTION_S),
+        )
+        self.conn.commit()
+        return {"duplicate": False, "original_expired": False, "job": job, "operation_id": job["operation_id"], "idempotency_key": key}
+
+    def evaluate_wait_timeout(self, *, now: float | None = None) -> list[int]:
+        now = self.now() if now is None else now
+        rows = list(self.conn.execute("SELECT operation_id FROM jobs WHERE state='waiting_for_target' AND wait_deadline IS NOT NULL AND wait_deadline <= ?", (now,)))
+        failed: list[int] = []
+        for row in rows:
+            op_id = int(row[0])
+            self.conn.execute("INSERT INTO attempts(job_id, attempt_no, failure_class, reason) VALUES(?,?,?,?)", (op_id, 0, "wait_timeout", "target wait deadline"))
+            self.store.set_state(op_id, "failed", reason="wait timeout", finished_at=now)
+            failed.append(op_id)
+        self.conn.commit()
+        return failed
+
+    def resume_pending(self) -> list[int]:
+        resumed: list[int] = []
+        for row in self.conn.execute("SELECT operation_id, state, accepted_flag FROM jobs WHERE state IN ('queued','waiting_for_target','running')").fetchall():
+            op_id = int(row["operation_id"])
+            if row["state"] == "running":
+                state = "failed" if row["accepted_flag"] else "queued"
+                self.store.set_state(op_id, state, reason="restart reconciliation")
+            resumed.append(op_id)
+        return resumed

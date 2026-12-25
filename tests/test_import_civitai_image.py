@@ -100,5 +100,15 @@ def _ctx(s) -> object:
     return ActionContext(studio=s.shell, page="import", action="", args={})
 
 
+class ScopedImportConvertTest(unittest.TestCase):
+    def test_import_to_request_accepts_scope(self):
+        import credential_scope as cs
+        scope = cs.create_scope("ic-test", {"civitai": "key"})
+        with mock.patch.object(comfy_import.ls, "fetch_civitai_image", return_value=None) as fetch:
+            result = comfy_import.import_to_request(workflow_text="", metadata_text="civitai.com/images/123", scope=scope)
+        self.assertIsInstance(result, dict)
+        fetch.assert_called_once_with("123", scope=scope)
+
+
 if __name__ == "__main__":
     unittest.main()

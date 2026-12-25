@@ -62,7 +62,7 @@ def ready_url(gateway: str) -> str:
 
 
 def format_line(level: str, message: str) -> str:
-    ts = datetime.now().astimezone().strftime("%H:%M:%S")
+    ts = datetime.now().astimezone().isoformat(timespec="seconds")
     tag = (level or "info").upper()
     return f"[{ts} {tag}] {message}"
 
@@ -156,3 +156,48 @@ def summarize_payload(body: dict[str, Any]) -> str:
     if loras:
         bits.append("loras: " + ", ".join(loras))
     return "; ".join(bits)
+
+
+_LIVE_SECRETS: set[str] = set()
+
+
+def register_live_secret(value: str) -> None:
+    if value and len(value.strip()) >= 4:
+        _LIVE_SECRETS.add(value.strip())
+
+
+def unregister_live_secret(value: str) -> None:
+    _LIVE_SECRETS.discard((value or "").strip())
+
+
+def redaction_set(extra: list[str] | tuple[str, ...] = ()) -> tuple[str, ...]:
+    return tuple(dict.fromkeys([*(str(x) for x in extra if x), *_LIVE_SECRETS]))
+
+
+def redact_with_live(text: str, extra: list[str] | tuple[str, ...] = ()) -> str:
+    return redact(text, redaction_set(extra))
+
+
+def rotate_file(path, *, max_bytes: int = 10 * 1024 * 1024, count: int = 5) -> None:
+    target = __import__("pathlib").Path(path)
+    if not target.is_file() or target.stat().st_size < max_bytes:
+        return
+    for index in range(count - 1, 0, -1):
+        src = target.with_name(target.name + f".{index}")
+        dst = target.with_name(target.name + f".{index + 1}")
+        if src.is_file():
+            if dst.is_file():
+                dst.unlink()
+            src.replace(dst)
+    first = target.with_name(target.name + ".1")
+    if first.is_file():
+        first.unlink()
+    target.replace(first)
+
+
+def write_rotating_line(path, line: str, *, max_bytes: int = 10 * 1024 * 1024, count: int = 5) -> None:
+    target = __import__("pathlib").Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    rotate_file(target, max_bytes=max_bytes, count=count)
+    with target.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(line.rstrip("\n") + "\n")

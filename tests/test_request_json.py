@@ -731,5 +731,16 @@ class UnetVocabulary(unittest.TestCase):
         self.assertEqual(rj.normalize_unet("flux-2-klein-9b-fp8"), rj.UNET_DISTILLED)
 
 
+class ValidateRequestTextTest(unittest.TestCase):
+    def test_validate_request_text_accepts_prompt_graph(self) -> None:
+        result = rj.validate_request_text('{"prompt": {"1": {"class_type": "CLIPTextEncode"}}}')
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["errors"], [])
+
+    def test_validate_request_text_rejects_invalid_json_and_missing_prompt(self) -> None:
+        self.assertFalse(rj.validate_request_text("{bad")["valid"])
+        self.assertFalse(rj.validate_request_text('{"foo": "bar"}')["valid"])
+
+
 if __name__ == "__main__":
     unittest.main()

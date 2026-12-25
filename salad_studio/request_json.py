@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import re
 import sys
 from pathlib import Path
@@ -906,3 +907,33 @@ def config_from_payload(
         "selected_ids": selected_ids,
         "unmatched_loras": unmatched,
     }
+
+
+def validate_request_text(text: str) -> dict:
+    """Pure validation of a request JSON document for CLI `validate`/editor text.
+    
+    Returns ``{"valid": bool, "errors": [...], "warnings": [...]}`` without
+    touching stores, the editor, or the server.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    if not isinstance(text, str) or not text.strip():
+        return {"valid": False, "errors": ["request text is empty"], "warnings": []}
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError) as exc:
+        return {"valid": False, "errors": [f"request is not valid JSON: {exc}"], "warnings": []}
+    if not isinstance(data, dict):
+        return {"valid": False, "errors": ["request must be a JSON object"], "warnings": []}
+    if "prompt" not in data and not any(k in data for k in ("positive", "negative")):
+        errors.append("request has neither a prompt graph nor positive/negative fields")
+    else:
+        prompt = data.get("prompt")
+        if "prompt" in data:
+            if not isinstance(prompt, dict) or not prompt:
+                errors.append("prompt must be a non-empty object")
+            else:
+                for node_id, node in prompt.items():
+                    if not isinstance(node, dict) or not node.get("class_type"):
+                        errors.append(f"prompt node {node_id} lacks class_type")
+    return {"valid": not errors, "errors": errors, "warnings": warnings}

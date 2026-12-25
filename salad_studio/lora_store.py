@@ -21,7 +21,7 @@ if str(_TOOLS) not in sys.path:
 
 import model_catalog as mc  # noqa: E402
 
-EXTRAS_PATH = Path.home() / ".config" / "salad" / "studio-loras.json"
+EXTRAS_PATH = (Path(__import__("os").environ["SACLI_STORE_ROOT"]).expanduser() if __import__("os").environ.get("SACLI_STORE_ROOT") else Path.home() / ".config" / "salad") / "studio-loras.json"
 DEFAULT_KLEIN_LORA_IDS = (
     "civitai:2334190@2625692",
     "civitai:545264@2763568",

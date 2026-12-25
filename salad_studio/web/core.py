@@ -37,6 +37,7 @@ class Core:
         # Without this the thread that owns studio state would stop.
         self.on_error: Callable[[BaseException], None] | None = None
         self.pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="studio-worker")
+        self.control_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-control")
 
     # -- lifetime
 
@@ -51,6 +52,7 @@ class Core:
             self._work.notify_all()
         if self._thread is not None:
             self._thread.join(timeout=2)
+        self.control_pool.shutdown(wait=False, cancel_futures=True)
         self.pool.shutdown(wait=False, cancel_futures=True)
 
     @property
@@ -85,6 +87,13 @@ class Core:
 
     def background(self, work: Callable[[], Any], done: Callable[[Any], None]) -> None:
         """Run ``work`` on the worker pool, then hand its result or exception to ``done`` on core."""
+        self._run_pool(self.pool, work, done)
+
+    def control(self, work: Callable[[], Any], done: Callable[[Any], None]) -> None:
+        """Run control-plane work (leases, cleanup, reconciliation) off the render pool."""
+        self._run_pool(self.control_pool, work, done)
+
+    def _run_pool(self, pool: ThreadPoolExecutor, work: Callable[[], Any], done: Callable[[Any], None]) -> None:
         def finish(future: Future) -> None:
             try:
                 result: Any = future.result()
@@ -92,7 +101,7 @@ class Core:
                 result = exc
             self.submit(done, result)
 
-        self.pool.submit(work).add_done_callback(finish)
+        pool.submit(work).add_done_callback(finish)
 
     # -- timers
 

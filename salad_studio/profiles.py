@@ -22,7 +22,7 @@ import atomic  # noqa: E402
 import hostings  # noqa: E402
 import studio_meta  # noqa: E402
 
-PROFILES_PATH = Path.home() / ".config" / "salad" / "studio-profiles.json"
+PROFILES_PATH = (Path(__import__("os").environ["SACLI_STORE_ROOT"]).expanduser() if __import__("os").environ.get("SACLI_STORE_ROOT") else Path.home() / ".config" / "salad") / "studio-profiles.json"
 DEFAULT_KEY_PATH = str(Path.home() / ".config" / "salad" / "key")
 GATEWAY_KLEIN_PATH = Path.home() / ".config" / "salad" / "gateway-klein"
 GATEWAY_KLEIN_5090_PATH = Path.home() / ".config" / "salad" / "gateway-klein-5090"

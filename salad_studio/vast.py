@@ -43,7 +43,7 @@ COMFY_PORTS: tuple[int, ...] = (3000, 8188, 18188)
 # Never a ComfyUI port: ssh is mapped by every template, so it cannot be the one
 # a render should reach.
 SSH_PORTS: tuple[int, ...] = (22, 2222)
-INSTANCES_PATH = Path.home() / ".config" / "salad" / "studio-vast.json"
+INSTANCES_PATH = (Path(__import__("os").environ["SACLI_STORE_ROOT"]).expanduser() if __import__("os").environ.get("SACLI_STORE_ROOT") else Path.home() / ".config" / "salad") / "studio-vast.json"
 DOC_VERSION = 1
 TIMEOUT_S = 45
 UA = "SaladStudio/1.0"

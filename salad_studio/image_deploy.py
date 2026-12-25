@@ -25,7 +25,7 @@ from typing import Any
 # studio_meta): one module object per process, shared with the app and tests.
 import studio_meta  # noqa: E402
 
-SETTINGS_PATH = Path.home() / ".config" / "salad" / "studio-images.json"
+SETTINGS_PATH = (Path(__import__("os").environ["SACLI_STORE_ROOT"]).expanduser() if __import__("os").environ.get("SACLI_STORE_ROOT") else Path.home() / ".config" / "salad") / "studio-images.json"
 DOC_VERSION = 1
 # Where a user's own image is built from when they do not say otherwise.
 DEFAULT_CONTEXT = "salad_klein"

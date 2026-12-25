@@ -75,7 +75,7 @@ def status_word(state: str) -> str:
 # Which containers this app has used, and when each last had work. The idle stop
 # is the app's job, so the record has to outlive the process: a restart used to
 # forget every container it had started, and the idle hour then never arrived.
-LEDGER_PATH = Path.home() / ".config" / "salad" / "studio-queue.json"
+LEDGER_PATH = (Path(__import__("os").environ["SACLI_STORE_ROOT"]).expanduser() if __import__("os").environ.get("SACLI_STORE_ROOT") else Path.home() / ".config" / "salad") / "studio-queue.json"
 LEDGER_VERSION = 1
 # How long a finished request stays on the Queue page. Hours, not minutes: a
 # render takes minutes, and the user comes back to the window afterwards to see

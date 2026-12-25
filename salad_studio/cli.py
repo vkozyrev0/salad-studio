@@ -109,26 +109,303 @@ def _action_from_reply(reply: dict[str, Any], args: list[str]) -> int:
 
 
 def _make_client(args: list[str]) -> cli_client.ApiClient:
-    return cli_client.ApiClient(_base_url(args), key=cli_client.static_key())
+    key = cli_client.static_key()
+    if "--api-key-file" in args:
+        key_path = _option_value(args, "--api-key-file")
+        if not key_path:
+            raise Usage("--api-key-file needs a path")
+        key = Path(str(key_path)).read_text(encoding="utf-8").strip()
+    return cli_client.ApiClient(_base_url(args), key=key)
 
 
-def _help_payload() -> dict[str, Any]:
-    verbs = [
-        {"name": "call", "summary": "Call any studio action", "flags": [], "result": "action result"},
-        {"name": "generate", "summary": "Run a render", "flags": [], "result": "job id or terminal result"},
-        {"name": "queue list", "summary": "List durable jobs", "flags": [], "result": "queue row projection"},
-        {"name": "validate", "summary": "Validate request JSON locally", "flags": ["--request-file", "--args"], "result": "{valid, errors, warnings}"},
-        {"name": "status", "summary": "Read a job's durable status", "flags": ["--json"], "result": "status projection"},
-        {"name": "wait", "summary": "Wait for a job to finish", "flags": ["--timeout"], "result": "terminal status"},
-        {"name": "profile list", "summary": "List profiles", "flags": ["--json"], "result": "profile rows"},
-        {"name": "check", "summary": "Check provider readiness", "flags": [], "result": "check projection"},
-        {"name": "import convert", "summary": "Convert imported generation data", "flags": [], "result": "conversion result"},
-        {"name": "server start|restart|status|stop|attach", "summary": "Manage the shared server", "flags": [], "result": "runtime projection"},
-        {"name": "doctor", "summary": "Run read-only recovery checks", "flags": ["--json"], "result": "doctor checks"},
-        {"name": "downgrade check", "summary": "Check rollback safety", "flags": ["--json"], "result": "downgrade result"},
-        {"name": "auth set|show", "summary": "Manage the static API key", "flags": [], "result": "key metadata"},
-    ]
-    return {"schema": 1, "cli": {"verbs": verbs}, "actions": action_catalog.catalogue(), "exit_codes": list(range(10))}
+CLI_HELP: list[dict[str, Any]] = [
+    {
+        "name": "call",
+        "summary": "Call any studio action through the shared server.",
+        "usage": "sacli call <page>.<action> [--args JSON | --args-file PATH | @PATH | -] [options]",
+        "options": [
+            {"flag": "--args", "description": "Action argument JSON object (inline, @path, or - for stdin)."},
+            {"flag": "--args-file", "description": "Path to a JSON file with the action argument object."},
+            {"flag": "@PATH", "description": "Shorthand for --args-file PATH."},
+            {"flag": "--keys-file", "description": "JSON map of per-call provider keys (salad, huggingface, civitai, deepseek, vast)."},
+            {"flag": "--keys-stdin", "description": "Read the JSON provider-key map from stdin."},
+            {"flag": "--api-key-file", "description": "Override the static studio API key file for this call."},
+            {"flag": "--confirm", "description": "Confirmation approval mode: yes|no|all (default no)."},
+            {"flag": "--confirm-token", "description": "Redeem a token from an earlier exit-3 confirmation result."},
+            {"flag": "--request-file", "description": "Path to a JSON file with the action argument object (same as --args-file)."},
+            {"flag": "--json", "description": "Emit one NDJSON result stream."},
+            {"flag": "--url", "description": "Override the server URL (normally read from the runtime record)."},
+        ],
+        "examples": [
+            "sacli call server.identity --json",
+            "sacli call config.load_profile --args '{\"name\":\"klein\"}' --json",
+            "sacli call shell.generate --args-file request.json --json",
+            "sacli call tokens.reveal --args '{\"id\":\"salad\"}' --json",
+        ],
+        "subcommands": [],
+    },
+    {
+        "name": "generate",
+        "summary": "Queue a render on the shared server using the Prompt Editor request JSON.",
+        "usage": "sacli generate --request-file PATH [--idle DURATION] [--confirm yes|no|all] [--json]",
+        "options": [
+            {"flag": "--request-file", "description": "ComfyUI /prompt request JSON to set and enqueue."},
+            {"flag": "--idle", "description": "Idle timeout for leases started by this call, e.g. 15m."},
+            {"flag": "--confirm", "description": "Approval mode for spend confirmations: yes|no|all."},
+            {"flag": "--json", "description": "Emit one NDJSON result stream."},
+        ],
+        "examples": [
+            "sacli generate --request-file request.json --no-wait --json",
+            "sacli generate --request-file request.json --confirm yes",
+        ],
+        "subcommands": [],
+    },
+    {
+        "name": "queue",
+        "summary": "Inspect or manipulate durable jobs in the SQLite queue ledger.",
+        "usage": "sacli queue <list|cancel|retry> [options]",
+        "options": [
+            {"flag": "--state STATE", "description": "With list, filter by durable job state."},
+            {"flag": "--json", "description": "Emit one NDJSON result stream."},
+        ],
+        "examples": [
+            "sacli queue list --json",
+            "sacli queue list --state queued --json",
+            "sacli queue cancel 12 --json",
+        ],
+        "subcommands": [
+            {"name": "list", "summary": "List durable jobs from the SQLite ledger (read-only)."},
+            {"name": "cancel", "summary": "Cancel an unsubmitted job by id."},
+            {"name": "retry", "summary": "Retry a failed or interrupted job by id."},
+        ],
+    },
+    {
+        "name": "status",
+        "summary": "Read a durable job's status from the SQLite ledger without spawning a server.",
+        "usage": "sacli status <job_id> [--json]",
+        "options": [{"flag": "--json", "description": "Emit one NDJSON result stream."}],
+        "examples": ["sacli status 12 --json"],
+        "subcommands": [],
+    },
+    {
+        "name": "wait",
+        "summary": "Poll a durable job until it reaches a terminal state or the timeout expires.",
+        "usage": "sacli wait <job_id> [--timeout DURATION] [--json]",
+        "options": [
+            {"flag": "--timeout", "description": "Maximum wait duration in seconds or <n>s|m|h (default 1800)."},
+            {"flag": "--json", "description": "Emit one NDJSON result stream."},
+        ],
+        "examples": ["sacli wait 12 --timeout 10m --json"],
+        "subcommands": [],
+    },
+    {
+        "name": "validate",
+        "summary": "Validate request JSON locally; never spawns a server or touches stores.",
+        "usage": "sacli validate [--request-file PATH | --args JSON | -] [--json]",
+        "options": [
+            {"flag": "--request-file", "description": "Path to request JSON to validate."},
+            {"flag": "--args", "description": "Inline request JSON or @path."},
+            {"flag": "--json", "description": "Emit one NDJSON result stream."},
+        ],
+        "examples": [
+            "sacli validate --request-file request.json --json",
+            "Get-Content request.json -Raw | sacli validate --json",
+        ],
+        "subcommands": [],
+    },
+    {
+        "name": "import",
+        "summary": "Convert pasted Civitai/Comfy generation data through the server import action.",
+        "usage": "sacli import convert [--paste-file PATH] [--json]",
+        "options": [{"flag": "--paste-file", "description": "File containing pasted generation/workflow text."},
+                    {"flag": "--json", "description": "Emit one NDJSON result stream."}],
+        "examples": ["sacli import convert --paste-file paste.txt --json"],
+        "subcommands": [{"name": "convert", "summary": "Convert pasted generation data into a request."}],
+    },
+    {
+        "name": "check",
+        "summary": "Ask the server to check provider/container readiness.",
+        "usage": "sacli check [--json]",
+        "options": [{"flag": "--json", "description": "Emit one NDJSON result stream."}],
+        "examples": ["sacli check --json"],
+        "subcommands": [],
+    },
+    {
+        "name": "profile",
+        "summary": "Inspect profiles from the existing profile store.",
+        "usage": "sacli profile list [--json]",
+        "options": [{"flag": "--json", "description": "Emit one NDJSON result stream."}],
+        "examples": ["sacli profile list --json"],
+        "subcommands": [{"name": "list", "summary": "List profiles, checkpoints, and CLI option summaries."}],
+    },
+    {
+        "name": "server",
+        "summary": "Inspect or control the shared per-user studio server.",
+        "usage": "sacli server <start|restart|status|stop|attach> [options]",
+        "options": [
+            {"flag": "--port", "description": "Port for start; 0 chooses a free port."},
+            {"flag": "--drain", "description": "With stop/restart, stop accepting work and wait for queue/active ops."},
+            {"flag": "--timeout", "description": "With drain, maximum wait duration."},
+            {"flag": "--force", "description": "With stop/restart, force shutdown (requires --abandon when paid resources exist)."},
+            {"flag": "--abandon", "description": "Explicitly acknowledge stopping with owned paid resources."},
+            {"flag": "--json", "description": "Emit one NDJSON result stream."},
+        ],
+        "examples": [
+            "sacli server status --json",
+            "sacli server start --headless --port 0",
+            "sacli server attach --json",
+            "sacli server stop --force --json",
+        ],
+        "subcommands": [
+            {"name": "start", "summary": "Start the shared server if none is running."},
+            {"name": "restart", "summary": "Stop and restart the server."},
+            {"name": "status", "summary": "Show the recorded runtime status."},
+            {"name": "stop", "summary": "Refuse, drain, or force-stop the server."},
+            {"name": "attach", "summary": "Return the page URL/token for the running server."},
+        ],
+    },
+    {
+        "name": "doctor",
+        "summary": "Run read-only recovery and configuration checks.",
+        "usage": "sacli doctor [--json]",
+        "options": [{"flag": "--json", "description": "Emit one NDJSON result stream."}],
+        "examples": ["sacli doctor --json"],
+        "subcommands": [],
+    },
+    {
+        "name": "downgrade",
+        "summary": "Check whether rollback is safe with the current ledger state.",
+        "usage": "sacli downgrade check [--json]",
+        "options": [{"flag": "--json", "description": "Emit one NDJSON result stream."}],
+        "examples": ["sacli downgrade check --json"],
+        "subcommands": [{"name": "check", "summary": "Refuse when non-terminal jobs or active leases exist."}],
+    },
+    {
+        "name": "auth",
+        "summary": "Show or change the static per-user studio API key.",
+        "usage": "sacli auth <set|show> [options]",
+        "options": [
+            {"flag": "--api-key-file", "description": "Read the new key from a file."},
+            {"flag": "--stdin", "description": "With set, read the new key from stdin."},
+            {"flag": "--restart", "description": "With set while a server runs, stop/restart to load the new key."},
+            {"flag": "--abandon", "description": "With restart, acknowledge paid resources when stopping."},
+            {"flag": "--json", "description": "Emit one NDJSON result stream."},
+        ],
+        "examples": [
+            "sacli auth show --json",
+            "Get-Content new-key.txt -Raw | sacli auth set --restart",
+            "sacli auth set --api-key-file new-key.txt",
+        ],
+        "subcommands": [
+            {"name": "show", "summary": "Print key path, source, and non-secret fingerprint."},
+            {"name": "set", "summary": "Write a new key from stdin, --api-key-file, or SACLI_API_KEY."},
+        ],
+    },
+]
+
+COMMON_OPTIONS = [
+    {"flag": "--json", "description": "Emit one NDJSON stream ending in one result record."},
+    {"flag": "--quiet", "description": "Suppress progress, never the result."},
+    {"flag": "--help", "description": "Show global help or help for a verb/sub-verb."},
+    {"flag": "--version", "description": "Print CLI/schema versions and the running server version if up."},
+    {"flag": "--confirm", "description": "Confirmation mode: yes|no|all (default no)."},
+    {"flag": "--confirm-token", "description": "Redeem a prior confirmation token."},
+    {"flag": "--keys-file", "description": "Per-call provider key JSON map."},
+    {"flag": "--keys-stdin", "description": "Read provider key JSON map from stdin."},
+    {"flag": "--timeout", "description": "Maximum wait duration."},
+    {"flag": "--idempotency-key", "description": "Caller-supplied idempotency key for submit verbs."},
+]
+
+
+def _find_help_entry(name: str | None) -> dict[str, Any] | None:
+    if not name:
+        return None
+    for entry in CLI_HELP:
+        if entry["name"] == name:
+            return entry
+    return None
+
+
+def _help_payload(target: str | None = None, sub: str | None = None) -> dict[str, Any]:
+    if target:
+        entry = _find_help_entry(target)
+        if entry is None:
+            return {"schema": 1, "error": f"unknown verb {target}", "verbs": CLI_HELP, "common_options": COMMON_OPTIONS}
+        data = dict(entry)
+        if sub:
+            sub_entry = next((s for s in entry.get("subcommands", []) if s["name"] == sub), None)
+            if sub_entry is None:
+                return {"schema": 1, "error": f"unknown sub-verb {sub} for {target}", "verb": entry, "common_options": COMMON_OPTIONS}
+            data = {**entry, "selected_subcommand": sub_entry}
+        data["common_options"] = COMMON_OPTIONS
+        return {"schema": 1, "verb": data, "actions": action_catalog.catalogue() if target == "call" else [], "exit_codes": list(range(10))}
+    return {"schema": 1, "cli": {"verbs": CLI_HELP, "common_options": COMMON_OPTIONS}, "actions": action_catalog.catalogue(), "exit_codes": list(range(10))}
+
+
+def _print_help(target: str | None = None, sub: str | None = None, *, as_json: bool = False) -> int:
+    payload = _help_payload(target, sub)
+    if as_json:
+        print(json.dumps(payload, indent=2, default=str))
+        return EXIT_USAGE if payload.get("error") else 0
+    if payload.get("error"):
+        print(f"sacli: {payload['error']}", file=sys.stderr)
+        return EXIT_USAGE
+    if target:
+        entry = payload.get("verb")
+        if not entry:
+            print(f"sacli: {payload.get('error', 'unknown help topic')}", file=sys.stderr)
+            return EXIT_USAGE
+        if "selected_subcommand" in entry:
+            sub_entry = entry["selected_subcommand"]
+            print(f"{entry['name']} {sub_entry['name']} - {sub_entry['summary']}")
+            print(f"\nUsage: {entry['usage']}")
+            print("\nOptions:")
+            for opt in entry.get("options", []):
+                print(f"  {opt['flag']:<22} {opt['description']}")
+            if entry.get("examples"):
+                print("\nExamples:")
+                for ex in entry["examples"]:
+                    print(f"  {ex}")
+            return 0
+        print(f"{entry['name']} - {entry['summary']}")
+        print(f"\nUsage: {entry['usage']}")
+        if entry.get("subcommands"):
+            print("\nSubcommands:")
+            for sub_entry in entry["subcommands"]:
+                print(f"  {sub_entry['name']:<12} {sub_entry['summary']}")
+        print("\nOptions:")
+        for opt in entry.get("options", []):
+            print(f"  {opt['flag']:<22} {opt['description']}")
+        if entry.get("examples"):
+            print("\nExamples:")
+            for ex in entry["examples"]:
+                print(f"  {ex}")
+        return 0
+    print("sacli - Salad Studio CLI\n")
+    print("Usage: python sacli.py <verb> [options]")
+    print("       python -m salad_studio.cli <verb> [options]")
+    print("\nCommands:")
+    for entry in CLI_HELP:
+        print(f"  {entry['name']:<12} {entry['summary']}")
+        print(f"               usage: {entry['usage']}")
+        if entry.get("subcommands"):
+            print(f"               subcommands: {', '.join(s['name'] for s in entry['subcommands'])}")
+        if entry.get("options"):
+            flags = ", ".join(opt["flag"] for opt in entry["options"])
+            print(f"               options: {flags}")
+        print(f"               details: python sacli.py {entry['name']} --help")
+    print("\nCommon options:")
+    for opt in COMMON_OPTIONS:
+        print(f"  {opt['flag']:<22} {opt['description']}")
+    print("\nExamples:")
+    print("  python sacli.py --help --json")
+    print("  python sacli.py call server.identity --json")
+    print("  python sacli.py queue list --json")
+    print("  python sacli.py server status --json")
+    print("  python sacli.py validate --request-file request.json --json")
+    print("  python sacli.py server --help")
+    print("\nExit codes: 0 success; 1 action failed/refused; 2 usage; 3 confirmation required; 4 server unreachable/spawn; 5 interrupted/unknown; 6 auth/key mismatch; 7 version skew; 8 wait timeout; 9 doctor unhealthy.")
+    return 0
 
 
 def _run_call(args: list[str]) -> int:
@@ -355,14 +632,19 @@ def _run_import(args: list[str]) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     try:
+        as_json = "--json" in args
+        if args[0] == "help":
+            target = args[1] if len(args) > 1 and not args[1].startswith("-") else None
+            sub = args[2] if len(args) > 2 and not args[2].startswith("-") else None
+            return _print_help(target, sub, as_json=as_json)
+        if args[0] == "--help":
+            target = args[1] if len(args) > 1 and not args[1].startswith("-") else None
+            sub = args[2] if len(args) > 2 and not args[2].startswith("-") else None
+            return _print_help(target, sub, as_json=as_json)
         if "--help" in args:
-            payload = _help_payload()
-            if "--json" in args:
-                print(json.dumps(payload, indent=2, default=str))
-            else:
-                print("sacli — Salad Studio CLI\nVerbs: " + ", ".join(v["name"] for v in payload["cli"]["verbs"]))
-                print("Exit codes: 0 success, 1 failed/refused, 2 usage, 3 confirmation, 4 server, 5 interrupted, 6 auth, 7 skew, 8 timeout, 9 doctor")
-            return 0
+            verb = args[0]
+            sub = args[1] if len(args) > 1 and not args[1].startswith("-") and args[1] != "--help" else None
+            return _print_help(verb, sub, as_json=as_json)
         if "--version" in args:
             rec = runtime.read_runtime_record()
             print(json.dumps({"cli_version": meta.SERVER_VERSION, "schema_version": meta.SCHEMA_VERSION, "server_version": (rec or {}).get("version")}))

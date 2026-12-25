@@ -41,6 +41,56 @@ class CliTest(unittest.TestCase):
         self.assertGreaterEqual(len(data["actions"]), 101)
         self.assertTrue(any(v["name"] == "call" for v in data["cli"]["verbs"]))
 
+    def test_global_help_explains_commands_options_and_examples(self):
+        rc, out, _ = self._run(["--help"])
+        self.assertEqual(rc, 0)
+        for word in ("Commands:", "Usage:", "options:", "subcommands:", "Examples:", "Exit codes:"):
+            self.assertIn(word, out)
+        self.assertIn("call", out)
+        self.assertIn("--confirm-token", out)
+        self.assertIn("server", out)
+        self.assertNotIn("\ufffd", out)
+
+    def test_verb_help_shows_usage_options_examples_and_subcommands(self):
+        rc, out, _ = self._run(["server", "--help"])
+        self.assertEqual(rc, 0)
+        self.assertIn("Subcommands:", out)
+        self.assertIn("start", out)
+        self.assertIn("Usage:", out)
+        self.assertIn("--drain", out)
+        self.assertIn("Examples:", out)
+        rc, out, _ = self._run(["server", "stop", "--help"])
+        self.assertEqual(rc, 0)
+        self.assertIn("server stop", out)
+        self.assertIn("--force", out)
+        rc, out, _ = self._run(["queue", "list", "--help"])
+        self.assertEqual(rc, 0)
+        self.assertIn("--state", out)
+
+    def test_help_json_carries_per_verb_details(self):
+        rc, out, _ = self._run(["server", "--help", "--json"])
+        self.assertEqual(rc, 0)
+        data = json.loads(out)
+        verb = data["verb"]
+        self.assertEqual(verb["name"], "server")
+        self.assertTrue(verb["options"])
+        self.assertTrue(verb["examples"])
+        self.assertTrue(verb["subcommands"])
+        rc, out, _ = self._run(["help", "call", "--json"])
+        self.assertEqual(rc, 0)
+        data = json.loads(out)
+        self.assertEqual(data["verb"]["name"], "call")
+        self.assertEqual(len(data["actions"]), len(data["actions"]))
+        self.assertIn("--args", json.dumps(data["verb"]))
+
+    def test_unknown_help_topic_exits_usage(self):
+        rc, _out, err = self._run(["server", "bogus", "--help"])
+        self.assertEqual(rc, 2)
+        self.assertIn("unknown", err.lower())
+        rc, out, _ = self._run(["server", "bogus", "--help", "--json"])
+        self.assertEqual(rc, 2)
+        self.assertIn("error", json.loads(out))
+
     def test_version_offline(self):
         with mock.patch.dict(os.environ, {"SACLI_STORE_ROOT": str(self.root)}):
             rc, out, _ = self._run(["--version"])

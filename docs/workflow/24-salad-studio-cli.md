@@ -9,9 +9,13 @@ From the repository root:
 ```powershell
 python sacli.py --help
 python sacli.py --help --json
+python sacli.py <verb> --help
+python sacli.py server stop --help
 python sacli.py --version
 python sacli.py call server.identity --json
 ```
+
+Global `--help` lists every command with its usage, flags, subcommands, examples, common options, and exit codes. `sacli <verb> --help` and `sacli <verb> <sub-verb> --help` show that command's usage, options, and examples; add `--json` for the structured help payload.
 
 From another checkout, use the absolute launcher path or set `PYTHONPATH` to this checkout:
 

@@ -38,6 +38,12 @@ class ActionContext:
     settle: Callable[[Any], None] | None = None
     error: dict[str, Any] | None = None
     pending_id: str = ""
+    channel: str = "ui"
+    invocation_id: str | None = None
+    correlation_id: str | None = None
+    auth_kind: str = "page_token"
+    options: dict[str, Any] = field(default_factory=dict)
+    credentials: dict[str, Any] = field(default_factory=dict)
 
     def note(self, text: str, *, level: str = "info") -> None:
         self.note_text = (text, level)

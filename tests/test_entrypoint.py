@@ -61,6 +61,20 @@ class ModuleEntryPoint(unittest.TestCase):
         self.assertEqual(asked, [cutout.DEFAULT_MODEL], "the pinned model, never the 977 MB default")
         self.assertIn(str(Path("models") / "u2net"), out.getvalue())
 
+    def test_headless_passes_no_browser_and_no_dist(self) -> None:
+        import salad_studio.__main__ as m
+        from salad_studio.web import app
+        calls = []
+        saved = app.run
+        app.run = lambda **kwargs: calls.append(kwargs)
+        try:
+            m.main(["--headless", "--port", "8765"])
+        finally:
+            app.run = saved
+        self.assertEqual(calls[0]["port"], 8765)
+        self.assertFalse(calls[0]["open_browser"])
+        self.assertIsNone(calls[0]["dist"])
+
 
 if __name__ == "__main__":
     unittest.main()

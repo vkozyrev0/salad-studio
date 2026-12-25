@@ -493,7 +493,7 @@ class DuplicateGuardTest(unittest.TestCase):
         self.assertEqual(q.request_checksum(first), q.request_checksum(dict(first)))
         changed = {"prompt": {"9": {"inputs": {"seed": 5}}}, "gateway": "https://a.example/"}
         self.assertNotEqual(q.request_checksum(first), q.request_checksum(changed))
-        self.assertEqual(len(q.request_checksum(first)), 16)
+        self.assertEqual(len(q.request_checksum(first)), 64)
 
     def test_a_delivered_job_carries_the_checksum_of_its_request(self) -> None:
         request = {"id": 1, "prompt": "a plate of salad"}
@@ -2002,6 +2002,99 @@ class LockAndOrderDiscipline(unittest.TestCase):
                 [payload["containers"] for payload in payloads],
                 "the published file must be one whole write",
             )
+
+
+class SqliteJobStoreTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        import state_db
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.conn = state_db.init_path(Path(self._td.name) / "state.sqlite3")
+        self.store = q.SqliteJobStore(self.conn)
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_enqueue_persists_spec_and_transition(self):
+        job = self.store.enqueue({"prompt": {"1": {"class_type": "X"}}, "ts": 1}, profile="p", line="p")
+        self.assertEqual(job["state"], "queued")
+        self.assertIsNotNone(self.store.load_spec(job["checksum"]))
+        updated = self.store.set_state(job["operation_id"], "succeeded", result_path="/tmp/plate.jpg", finished_at=10.0)
+        self.assertEqual(updated["state"], "succeeded")
+        self.assertEqual(self.store.list_jobs(state="succeeded")[0]["operation_id"], job["operation_id"])
+
+    def test_volatile_fields_excluded_from_checksum(self):
+        a = q.request_checksum({"prompt": {"1": {"class_type": "X"}}, "correlation_id": "a", "ts": 1})
+        b = q.request_checksum({"prompt": {"1": {"class_type": "X"}}, "correlation_id": "b", "ts": 2})
+        self.assertEqual(a, b)
+
+
+class DurableQueueEngineTest(unittest.TestCase):
+    def setUp(self):
+        import state_db
+        import provider_adapters as pa
+        self._td = TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.conn = state_db.init_path(Path(self._td.name) / "state.sqlite3")
+        self.target = pa.TargetDescriptor("fake", "r1", "p", "https://fake", checkpoints=("m.safetensors",))
+        self.fake = pa.FakeProvider(targets=[self.target])
+        self.engine = q.DurableQueueEngine(self.conn, adapters={"fake": self.fake}, profiles_provider=lambda: {}, now=lambda: 100.0)
+        self.store = self.engine.store
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_resolve_target_and_wait_timeout(self):
+        job = self.store.enqueue({"prompt": {"1": {"class_type": "X"}}}, profile="p")
+        target = self.engine.resolve_and_bind(job["operation_id"])
+        self.assertEqual(target.resource_id, "r1")
+        self.assertEqual(self.store.get(job["operation_id"])["state"], "queued")
+        # no matching adapter -> waiting_for_target then timeout
+        self.engine.adapters = {}
+        job2 = self.store.enqueue({"prompt": {}}, profile="q")
+        self.assertIsNone(self.engine.resolve_and_bind(job2["operation_id"]))
+        self.assertEqual(self.store.get(job2["operation_id"])["state"], "waiting_for_target")
+        failed = self.engine.evaluate_wait_timeout(now=100000.0)
+        self.assertIn(job2["operation_id"], failed)
+        self.assertEqual(self.store.get(job2["operation_id"])["state"], "failed")
+
+    def test_attempt_failure_mapping(self):
+        job = self.store.enqueue({"prompt": {}}, profile="p")
+        op = job["operation_id"]
+        row = self.engine.record_attempt(op, q.Attempt(status=0, error="refused"))
+        self.assertEqual(row["state"], "queued")
+        row = self.engine.record_attempt(op, q.Attempt(status=524, error="no answer"))
+        self.assertEqual(row["state"], "interrupted_unknown")
+        row = self.engine.record_attempt(op, q.Attempt(status=200, accepted=True, result="x"))
+        self.assertEqual(row["state"], "running")
+
+    def test_salad_queue_hook_persists_job_and_resume(self):
+        line = q.SaladQueue(sleep=lambda _s: None, now=lambda: 0.0, durable_engine=self.engine)
+        job = line.enqueue({"prompt": {"1": {"class_type": "X"}}}, lambda _j: q.Attempt(status=200, accepted=True), line="p")
+        self.assertIsNotNone(job.operation_id)
+        self.assertEqual(self.store.get(job.operation_id)["state"], "queued")
+        self.assertEqual(self.engine.resume_pending(), [job.operation_id])
+
+    def test_idempotent_enqueue_duplicate_and_conflict(self):
+        first = self.engine.enqueue_idempotent({"prompt": {}}, action="shell.generate", idempotency_key="k1")
+        self.assertFalse(first["duplicate"])
+        dup = self.engine.enqueue_idempotent({"prompt": {}}, action="shell.generate", idempotency_key="k1")
+        self.assertTrue(dup["duplicate"])
+        self.assertEqual(dup["operation_id"], first["operation_id"])
+        with self.assertRaises(ValueError):
+            self.engine.enqueue_idempotent({"prompt": {"2": {}}}, action="shell.generate", idempotency_key="k1")
+        self.conn.execute("UPDATE idempotency SET operation_id=NULL WHERE key='k1'")
+        self.conn.commit()
+        expired = self.engine.enqueue_idempotent({"prompt": {}}, action="shell.generate", idempotency_key="k1")
+        self.assertTrue(expired["original_expired"])
+
+    def test_finish_job_updates_operation_and_idempotency_stub(self):
+        first = self.engine.enqueue_idempotent({"prompt": {}}, action="shell.generate", idempotency_key="k2")
+        row = self.engine.finish_job(first["operation_id"], "accepted", reason="done", result={"plate": "x"})
+        self.assertEqual(row["state"], "succeeded")
+        stub = self.conn.execute("SELECT outcome_json FROM idempotency WHERE key='k2'").fetchone()[0]
+        self.assertIn("succeeded", stub)
 
 
 if __name__ == "__main__":

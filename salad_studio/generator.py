@@ -521,6 +521,17 @@ def prepare_body(
     return body_obj
 
 
+def _scoped_key(scope: Any | None, kind: str, fallback: str) -> str:
+    if scope is None:
+        return fallback
+    try:
+        import credential_scope as cs
+        value = cs.resolve_with_chain(kind, lambda _k: fallback, scope=scope)
+        return fallback if value is None else str(value)
+    except Exception:
+        return fallback
+
+
 def generate_from_payload(
     *,
     gateway: str,
@@ -533,6 +544,7 @@ def generate_from_payload(
     checksum: str = "",
     ts: int | None = None,
     history_key: str = "",
+    scope: Any | None = None,
 ) -> Path:
     """POST the Prompt Editor JSON to Salad ``/prompt`` and write a JPEG.
 
@@ -548,6 +560,7 @@ def generate_from_payload(
             on_log(level, message)
 
     line_queue = queue if queue is not None else salad_queue.shared()
+    key = _scoped_key(scope, "salad", key)
     body_obj = prepare_body(payload, on_log=on_log, label="Salad")
     blob = salad_gen.json.dumps(body_obj).encode()
     url = prompt_url(gateway)
@@ -685,6 +698,7 @@ def generate_from_vast(
     checksum: str = "",
     ts: int | None = None,
     history_key: str = "",
+    scope: Any | None = None,
 ) -> Path:
     """POST the Prompt Editor JSON to a vast.ai instance's ComfyUI and write a JPEG.
 
@@ -837,10 +851,11 @@ def generate(
     selected_loras: list[str] | None = None,
     extras_path: Path | None = None,
     payload: dict[str, Any] | str | None = None,
+    scope: Any | None = None,
 ) -> Path:
     if payload is not None:
         return generate_from_payload(
-            gateway=gateway, key=key, payload=payload, out_dir=out_dir
+            gateway=gateway, key=key, payload=payload, out_dir=out_dir, scope=scope
         )
     if seed is None:
         seed = salad_gen.random.randint(1, 2**48)

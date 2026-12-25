@@ -43,7 +43,7 @@ COMFY_PORTS: tuple[int, ...] = (3000, 8188, 18188)
 # Never a ComfyUI port: ssh is mapped by every template, so it cannot be the one
 # a render should reach.
 SSH_PORTS: tuple[int, ...] = (22, 2222)
-INSTANCES_PATH = Path.home() / ".config" / "salad" / "studio-vast.json"
+INSTANCES_PATH = (Path(__import__("os").environ["SACLI_STORE_ROOT"]).expanduser() if __import__("os").environ.get("SACLI_STORE_ROOT") else Path.home() / ".config" / "salad") / "studio-vast.json"
 DOC_VERSION = 1
 TIMEOUT_S = 45
 UA = "SaladStudio/1.0"
@@ -1417,3 +1417,37 @@ def replace_destroyed(
         tries=tries,
         interval=interval,
     )
+
+
+def delete_url(contract_id: Any) -> str:
+    # The v1 delete path answers 404 "Not found" for a live contract; the v0
+    # delete path answers 200 {"success": true} (verified live 2026-12-25).
+    return f"https://console.vast.ai/api/v0/instances/{contract_id}/"
+
+
+def delete_instance(
+    key: str,
+    contract_id: Any,
+    *,
+    sender: Any | None = None,
+    timeout: int = TIMEOUT_S,
+) -> dict[str, Any]:
+    """Delete one Vast.ai instance by contract id.
+
+    Outcome mapping: 200/204 -> provider_confirmed, 404 -> already_absent,
+    transport/5xx/other -> outcome_unknown (never infer destroyed).
+    """
+    secret = str(key or "").strip()
+    if not secret:
+        return {"status": 0, "outcome": "outcome_unknown", "error": "no Vast.ai key"}
+    request = urllib.request.Request(delete_url(contract_id), headers=auth_headers(secret), method="DELETE")
+    send = sender or _send
+    try:
+        status, body = send(request, timeout)
+    except Exception as exc:
+        return {"status": 0, "outcome": "outcome_unknown", "error": str(exc)[:200]}
+    if int(status) in (200, 204):
+        return {"status": int(status), "outcome": "provider_confirmed", "error": ""}
+    if int(status) == 404:
+        return {"status": 404, "outcome": "already_absent", "error": ""}
+    return {"status": int(status), "outcome": "outcome_unknown", "error": _body_text(body)}

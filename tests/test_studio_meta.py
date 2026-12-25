@@ -405,7 +405,7 @@ class IdleTimeoutFromMetadataTest(unittest.TestCase):
         self.assertEqual(
             meta.idle_stop_seconds(meta.load()), meta.DEFAULT_IDLE_STOP_S
         )
-        self.assertEqual(meta.DEFAULT_IDLE_STOP_S, 3600)
+        self.assertEqual(meta.DEFAULT_IDLE_STOP_S, 900)
 
     def test_a_different_timeout_is_read_from_the_document(self) -> None:
         self.assertEqual(meta.idle_stop_seconds(self._doc({"queue": {"idle_stop_s": 45}})), 45)
@@ -498,6 +498,42 @@ class HintsFromMetadataTest(unittest.TestCase):
         for phrase in ("Klein anatomy rules", "Name the position", "clinical anatomical"):
             self.assertNotIn(phrase, source)
         self.assertFalse(hasattr(ai, "SYSTEM_PROMPT"))
+
+
+class MetaVersionMigrationTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.tmp = Path(self._td.name)
+        self.user = self.tmp / "studio-metadata.json"
+
+    def test_legacy_3600_without_meta_version_migrates_and_rewrites(self) -> None:
+        self.user.write_text(json.dumps({"version": 1, "queue": {"idle_stop_s": 3600}}), encoding="utf-8")
+        with mock.patch.object(meta, "USER_PATH", self.user):
+            doc = meta.load()
+        self.assertEqual(doc["meta_version"], 2)
+        self.assertEqual(meta.idle_stop_seconds(doc), 900)
+        saved = json.loads(self.user.read_text(encoding="utf-8"))
+        self.assertEqual(saved["meta_version"], 2)
+        self.assertEqual(saved["queue"]["idle_stop_s"], 900)
+
+    def test_meta_version_2_explicit_3600_is_preserved(self) -> None:
+        self.user.write_text(json.dumps({"version": 1, "meta_version": 2, "queue": {"idle_stop_s": 3600}}), encoding="utf-8")
+        with mock.patch.object(meta, "USER_PATH", self.user):
+            doc = meta.load()
+        self.assertEqual(doc["meta_version"], 2)
+        self.assertEqual(meta.idle_stop_seconds(doc), 3600)
+        self.assertEqual(json.loads(self.user.read_text(encoding="utf-8"))["queue"]["idle_stop_s"], 3600)
+
+    def test_absent_meta_version_with_other_value_is_preserved(self) -> None:
+        self.user.write_text(json.dumps({"version": 1, "queue": {"idle_stop_s": 1200}}), encoding="utf-8")
+        with mock.patch.object(meta, "USER_PATH", self.user):
+            doc = meta.load()
+        self.assertEqual(meta.idle_stop_seconds(doc), 1200)
+
+    def test_shipped_document_has_meta_version_2(self) -> None:
+        doc = meta.load()
+        self.assertEqual(doc["meta_version"], 2)
 
 
 if __name__ == "__main__":

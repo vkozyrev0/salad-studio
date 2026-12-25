@@ -64,12 +64,23 @@ class ShellTest(unittest.TestCase):
 
     def test_confirms_are_capped_and_the_oldest_goes_first(self) -> None:
         tokens = [self.shell.issue_confirm("shell", "clean_gallery", {"n": n})
-                  for n in range(shell_mod.CONFIRM_CAP + 5)]
-        self.assertEqual(len(self.shell.confirms), shell_mod.CONFIRM_CAP)
+                  for n in range(shell_mod.CONFIRM_CHANNEL_CAP + 5)]
+        self.assertEqual(len(self.shell.confirms), shell_mod.CONFIRM_CHANNEL_CAP)
         self.assertIsNone(self.shell.take_confirm(tokens[0]), "the oldest was evicted")
         self.assertIsNone(self.shell.take_confirm(tokens[4]), "the oldest was evicted")
         self.assertEqual(self.shell.take_confirm(tokens[5]), ("shell", "clean_gallery", {"n": 5}))
         self.assertIsNone(self.shell.take_confirm(tokens[5]), "still single use")
+
+    def test_confirm_ttl_and_channel_reservation(self) -> None:
+        from unittest import mock
+        with mock.patch("time.time", return_value=1000.0):
+            expired = self.shell.issue_confirm("shell", "clean_gallery", {}, ttl_s=0)
+        self.assertIsNone(self.shell.take_confirm(expired))
+        cli = [self.shell.issue_confirm("shell", "clean_gallery", {}, channel="cli") for _ in range(5)]
+        ui = [self.shell.issue_confirm("shell", "clean_gallery", {}, channel="ui") for _ in range(5)]
+        self.assertEqual(len(self.shell.confirms), 10)
+        self.assertIsNotNone(self.shell.take_confirm(cli[0]))
+        self.assertIsNotNone(self.shell.take_confirm(ui[0]))
 
     def test_state_serializes_to_the_shape_the_page_reads(self) -> None:
         row = self.shell.state_dict()

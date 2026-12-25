@@ -47,6 +47,19 @@ class Form:
             selected_loras=list(p.selected_loras),
         )
 
+    def snapshot(self) -> dict:
+        """A shallow copy of every Form field, lists copied."""
+        out = {}
+        for key, value in self.__dict__.items():
+            out[key] = list(value) if isinstance(value, list) else value
+        return out
+
+    def restore(self, data: dict) -> "Form":
+        for key, value in data.items():
+            if hasattr(self, key):
+                setattr(self, key, list(value) if isinstance(value, list) else value)
+        return self
+
     def profile(self, stored: profiles.SaladProfile | None = None) -> profiles.SaladProfile:
         """The profile this form describes. Raises ValueError naming the bad knob."""
 

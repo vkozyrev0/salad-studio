@@ -272,7 +272,7 @@ keys move through its cells, and a click selects the row.
   the profile, the gateway and the last status; only a gone replica and a
   badge-stopped group are refused up front, and the state is read at every
   dispatch. When a profile's last request finishes, the queue **stops** its
-  group after `queue.idle_stop_s` idle (3600 seconds, one hour, by default),
+  group after `queue.idle_stop_s` idle (900 seconds, 15 minutes by default, migrated from the old 3600 default; `meta_version` 2 marks the migration),
   from the 15 s tick. A profile with a request queued or in flight is never
   stopped; a stopped container leaves the idle set. A rejected stop is retried
   only after another full timeout. The containers the app owns are written to
@@ -310,10 +310,10 @@ controller per page. No module in this package imports a UI toolkit, and
 
 | Layer | Modules |
 |---|---|
-| Server | `server.py`, `engine.py`, `core.py`, `actions.py`, `events.py`, `shell.py`, `services.py`, `form.py`, `registry.py`, `app.py`, `controllers.py`, `__main__.py`; one controller per page in `web/pages/` |
+| Server | `server.py`, `engine.py`, `core.py`, `actions.py`, `events.py`, `shell.py`, `services.py`, `form.py`, `registry.py`, `app.py`, `controllers.py`, `runtime.py`, `health.py`, `action_catalog.py`, `invocations.py`, `outcomes.py`, `server_actions.py`, `cli.py`, `cli_client.py`, `cli_format.py`, `__main__.py`; one controller per page in `web/pages/` |
 | Page | `ui/src/app/` (Angular); `ui/src/styles.css` owns the palette and type tokens |
 | Import | `comfy_import.py`, `civitai_verify.py`, `request_json.py`, `graph_model.py` |
-| Persistence | `atomic.py`, `tokens.py`, `prompt_history.py`, `prompt_catalog.py`, `lora_store.py`, `profiles.py`, `hostings.py`, `studio_meta.py` |
+| Persistence | `atomic.py`, `tokens.py`, `prompt_history.py`, `prompt_catalog.py`, `lora_store.py`, `profiles.py`, `hostings.py`, `studio_meta.py`, `provider_adapters.py`, `state_db.py`, `credential_scope.py`, `trace.py`, `audit.py`, `resource_leases.py` |
 | Logging | `studio_log.py` |
 | Salad communication | `generator.py`, `salad_status.py`, `salad_queue.py`, `salad_gen.py` (repo root) |
 | Vast.ai communication | `vast.py` |
@@ -338,8 +338,7 @@ back to the shipped one (`error` names the reason).
   routing list: a checkpoint in no profile, or in two, is
   refused with a reason; one spanning two families routes with a warning; an
   unclassified one is its own family.
-- `queue.idle_stop_s`: idle seconds before a stop (3600 default); `0`, a
-  negative or a word reads as the default.
+- `queue.idle_stop_s`: idle seconds before a stop (900 default; the old shipped 3600 migrates to 900 with `meta_version` 2); `0`, a negative or a word reads as the default.
 - `prompt`: `role`, `task`, `rules`, `reply_contract`. Prompt Assist sends what
   is written there; the Klein anatomy rules come from
   [doc 21 §9](../docs/workflow/21-klein-image-handoff.md#9-two-body-prompt-playbook),
@@ -354,7 +353,7 @@ the root [`README.md`](../README.md) (Configuration, Known limitations).
 Run the commands separately:
 
 ```
-python -m unittest discover -s tests -p "test_*.py"    # 1162 tests, ~35 s
+python -m unittest discover -s tests -p "test_*.py"    # 1264 tests, ~35 s
 python test_salad_comfy_live_findings.py               # root structural checks
 cd salad_klein && python -m unittest discover -p "test_*.py"   # 18 tests
 ```

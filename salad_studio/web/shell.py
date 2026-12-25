@@ -16,11 +16,13 @@ from typing import Any
 import hostings  # noqa: E402  the top-level module the profile's mode is read from
 import profiles
 from salad_studio import salad_status
+import studio_meta as meta
 from salad_studio.web.form import Form
 
 REST_TEXT = "Start on Config: pick a profile and its target.   Ctrl+Tab moves between pages."
 PLATE_LIMIT = 60
 CONFIRM_CAP = 64
+CONFIRM_CHANNEL_CAP = 32
 LEVELS = ("info", "ok", "warn", "error")
 
 
@@ -64,6 +66,10 @@ class Shell:
     # The server's run token, set once it starts; a plate's URL carries it.
     run_token: str | None = None
     confirms: dict[str, tuple[str, str, dict[str, Any]]] = field(default_factory=dict)
+    confirm_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
+    server: Any = None
+    launched_by: str = "ui"
+    health: Any = None
     _ids: int = 0
 
     @property
@@ -89,19 +95,39 @@ class Shell:
         self._ids += 1
         return f"r{self._ids}"
 
-    def issue_confirm(self, page: str, action: str, args: dict[str, Any]) -> str:
-        """A single-use token that names the action a Yes button will run.
+    def _expire_confirms(self) -> None:
+        import time
+        now = time.time()
+        expired = [tok for tok, meta in self.confirm_meta.items() if float(meta.get("expires_at", 0)) <= now]
+        for tok in expired:
+            self.confirms.pop(tok, None)
+            self.confirm_meta.pop(tok, None)
 
-        At most ``CONFIRM_CAP`` live: a dialog left open has no expiry, so the
-        oldest is evicted rather than letting a session grow the dict forever.
-        """
+    def issue_confirm(self, page: str, action: str, args: dict[str, Any], *, channel: str = "ui", ttl_s: float | None = None) -> str:
+        """A single-use token bound to action/args with TTL and per-channel cap."""
+        import time
+        self._expire_confirms()
         token = "c_" + secrets.token_hex(8)
+        ttl = meta.CONFIRM_TTL_S if ttl_s is None else float(ttl_s)
+        now = time.time()
         self.confirms[token] = (page, action, dict(args))
+        self.confirm_meta[token] = {"channel": channel, "issued_at": now, "expires_at": now + ttl}
+        def evict_channel() -> None:
+            in_channel = [tok for tok in self.confirms if (self.confirm_meta.get(tok) or {}).get("channel", "ui") == channel]
+            while len(in_channel) > CONFIRM_CHANNEL_CAP:
+                old = in_channel.pop(0)
+                self.confirms.pop(old, None)
+                self.confirm_meta.pop(old, None)
+        evict_channel()
         while len(self.confirms) > CONFIRM_CAP:
-            self.confirms.pop(next(iter(self.confirms)))
+            old = next(iter(self.confirms))
+            self.confirms.pop(old, None)
+            self.confirm_meta.pop(old, None)
         return token
 
     def take_confirm(self, token: str) -> tuple[str, str, dict[str, Any]] | None:
+        self._expire_confirms()
+        self.confirm_meta.pop(token, None)
         return self.confirms.pop(token, None)
 
     # -- the profile

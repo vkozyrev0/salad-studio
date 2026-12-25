@@ -21,7 +21,7 @@ if str(_TOOLS) not in sys.path:
 
 import model_catalog as mc  # noqa: E402
 
-EXTRAS_PATH = Path.home() / ".config" / "salad" / "studio-loras.json"
+EXTRAS_PATH = (Path(__import__("os").environ["SACLI_STORE_ROOT"]).expanduser() if __import__("os").environ.get("SACLI_STORE_ROOT") else Path.home() / ".config" / "salad") / "studio-loras.json"
 DEFAULT_KLEIN_LORA_IDS = (
     "civitai:2334190@2625692",
     "civitai:545264@2763568",
@@ -944,12 +944,12 @@ def civitai_image_id(text: str) -> str | None:
     return m.group(1) if m else None
 
 
-def _civitai_headers(*, accept: str = "application/json") -> dict[str, str]:
+def _civitai_headers(*, accept: str = "application/json", scope=None) -> dict[str, str]:
     headers = {"User-Agent": mc.UA, "accept": accept}
     try:
         from tokens import read_token
 
-        tok = str(read_token("civitai") or "").strip()
+        tok = str(read_token("civitai", scope=scope) or "").strip()
     except Exception:
         tok = ""
     if tok:
@@ -957,8 +957,8 @@ def _civitai_headers(*, accept: str = "application/json") -> dict[str, str]:
     return headers
 
 
-def _civitai_json(url: str, timeout: int = 20) -> Any:
-    req = urllib.request.Request(url, headers=_civitai_headers())
+def _civitai_json(url: str, timeout: int = 20, *, scope=None) -> Any:
+    req = urllib.request.Request(url, headers=_civitai_headers(scope=scope))
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
@@ -1050,7 +1050,7 @@ def merge_image_resources(
 
 
 def fetch_civitai_generation_data(
-    image_id: str, timeout: int = 20
+    image_id: str, timeout: int = 20, *, scope=None
 ) -> list[dict[str, Any]] | None:
     """tRPC ``image.getGenerationData``, Resources-used for External Generator posts."""
     iid = str(image_id or "").strip()
@@ -1062,7 +1062,7 @@ def fetch_civitai_generation_data(
         + urllib.parse.quote(payload, safe="")
     )
     try:
-        data = _civitai_json(url, timeout=timeout)
+        data = _civitai_json(url, timeout=timeout, scope=scope)
     except (
         urllib.error.URLError,
         TimeoutError,
@@ -1096,7 +1096,7 @@ _PAGE_VERSION = re.compile(
 
 
 def fetch_civitai_page_resources(
-    image_id: str, timeout: int = 20
+    image_id: str, timeout: int = 20, *, scope=None
 ) -> list[dict[str, Any]] | None:
     """Public image HTML Resources-used when tRPC is unauthorized."""
     iid = str(image_id or "").strip()
@@ -1104,7 +1104,7 @@ def fetch_civitai_page_resources(
         return None
     url = f"https://civitai.com/images/{iid}"
     req = urllib.request.Request(
-        url, headers=_civitai_headers(accept="text/html")
+        url, headers=_civitai_headers(accept="text/html", scope=scope)
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -1139,7 +1139,7 @@ def fetch_civitai_page_resources(
     return found or None
 
 
-def fetch_civitai_image(image_id: str, timeout: int = 20) -> dict[str, Any] | None:
+def fetch_civitai_image(image_id: str, timeout: int = 20, *, scope=None) -> dict[str, Any] | None:
     """GET ``/api/v1/images?imageId=&withMeta=true``. Nested ``meta.meta`` holds gen data.
 
     Draw Things / External Generator posts often have empty ``modelVersionIds``.
@@ -1165,9 +1165,9 @@ def fetch_civitai_image(image_id: str, timeout: int = 20) -> dict[str, Any] | No
     item = items[0]
     extra: Any = None
     if not _image_has_resources(item):
-        extra = fetch_civitai_generation_data(iid, timeout=timeout)
+        extra = fetch_civitai_generation_data(iid, timeout=timeout, scope=scope)
         if not extra:
-            extra = fetch_civitai_page_resources(iid, timeout=timeout)
+            extra = fetch_civitai_page_resources(iid, timeout=timeout, scope=scope)
     merge_generation_payload(item, extra)
     return item
 

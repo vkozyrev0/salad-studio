@@ -986,5 +986,15 @@ class _SeqSender:
         return 200, b"{}"
 
 
+class GeneratorScopeKeyTest(unittest.TestCase):
+    def test_scoped_key_uses_scope_override_and_sentinel(self):
+        import credential_scope as cs
+        scope = cs.create_scope("gk", {"salad": "scoped-key"})
+        self.assertEqual(generator._scoped_key(scope, "salad", "fallback"), "scoped-key")
+        sentinel = cs.create_scope("gk2", {"salad": ""})
+        self.assertEqual(generator._scoped_key(sentinel, "salad", "fallback"), "")
+        self.assertEqual(generator._scoped_key(None, "salad", "fallback"), "fallback")
+
+
 if __name__ == "__main__":
     unittest.main()

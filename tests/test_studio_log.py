@@ -131,3 +131,23 @@ class SourceLogsTab(unittest.TestCase):
         self.assertIn('self.hub.publish("log"', services)
         self.assertIn("explain_http", (PKG / "generator.py").read_text(encoding="utf-8"))
         self.assertIn("wait_gateway_ready", (PKG / "generator.py").read_text(encoding="utf-8"))
+
+
+class RedactionAndRotationTest(unittest.TestCase):
+    def test_live_secret_registration_redacts(self) -> None:
+        studio_log.register_live_secret("live-secret-token")
+        try:
+            self.assertNotIn("live-secret-token", studio_log.redact_with_live("value live-secret-token end"))
+        finally:
+            studio_log.unregister_live_secret("live-secret-token")
+
+    def test_write_rotating_line_rotates(self) -> None:
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "log.jsonl"
+            for i in range(5):
+                studio_log.write_rotating_line(path, f"line-{i}", max_bytes=1, count=3)
+            names = sorted(p.name for p in path.parent.glob("log.jsonl*"))
+            self.assertLessEqual(len(names), 4)
+            self.assertIn("line-4", path.read_text(encoding="utf-8"))
+

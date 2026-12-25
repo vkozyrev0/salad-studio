@@ -1069,5 +1069,16 @@ class VerifyHttpUrlFallsBackToGet(unittest.TestCase):
         self.assertEqual(calls, ["HEAD", "GET"], "a HEAD-only check would say dead")
 
 
+class ScopedCivitaiHeadersTest(unittest.TestCase):
+    def test_civitai_headers_use_scope_and_sentinel(self):
+        import credential_scope as cs
+        import lora_store as ls
+        scope = cs.create_scope("ls-scope", {"civitai": "scoped-civitai-key"})
+        headers = ls._civitai_headers(scope=scope)
+        self.assertEqual(headers.get("Authorization"), "Bearer scoped-civitai-key")
+        sentinel = cs.create_scope("ls-sentinel", {"civitai": ""})
+        self.assertNotIn("Authorization", ls._civitai_headers(scope=sentinel))
+
+
 if __name__ == "__main__":
     unittest.main()

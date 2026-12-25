@@ -28,13 +28,17 @@ class Subscription:
         # and the put one step, so the newest event is the one that survives.
         self._lock = threading.Lock()
         self.closed = False
+        self.dropped = 0
 
-    def put(self, name: str, data: Any) -> None:
+    def put(self, name: str, data: Any) -> bool:
         """Hand one event to this stream, dropping the oldest when it is behind."""
+        dropped = False
         with self._lock:
             try:
                 self._events.put_nowait((name, data))
             except queue.Full:
+                dropped = True
+                self.dropped += 1
                 try:
                     self._events.get_nowait()
                 except queue.Empty:
@@ -44,6 +48,7 @@ class Subscription:
                 except queue.Full:
                     pass
         self.ready.set()
+        return dropped
 
     def close(self) -> None:
         self.closed = True
@@ -83,6 +88,7 @@ class Hub:
         self._subs: set[Subscription] = set()
         self._lock = threading.Lock()
         self.sent = 0
+        self.drops = 0
 
     def subscribe(self) -> Subscription:
         sub = Subscription()
@@ -101,8 +107,18 @@ class Hub:
             subs = list(self._subs)
         for sub in subs:
             if not sub.closed:
-                sub.put(name, data)
+                if sub.put(name, data):
+                    self.drops += 1
         self.sent += 1
+
+    def publish_traced(self, name: str, data: Any, *, trace: dict[str, Any] | None = None) -> None:
+        """Publish an event with trace/correlation ids merged into a dict payload."""
+        payload = dict(data) if isinstance(data, dict) else data
+        if isinstance(payload, dict) and trace:
+            for key in ("correlation_id", "invocation_id", "job_id", "operation_id", "server_incarnation"):
+                if trace.get(key) is not None and key not in payload:
+                    payload[key] = trace.get(key)
+        self.publish(name, payload)
 
     def count(self) -> int:
         with self._lock:

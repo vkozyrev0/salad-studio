@@ -176,5 +176,38 @@ class CoreTest(unittest.TestCase):
         self.assertFalse(core._thread.is_alive())
 
 
+class CoreControlPoolTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.core = Core(workers=1).start()
+
+    def tearDown(self) -> None:
+        self.core.stop()
+
+    def test_control_work_runs_off_render_pool_and_returns_to_core(self):
+        done = threading.Event()
+        seen: dict[str, object] = {}
+
+        def render_work() -> None:
+            seen["render_thread"] = threading.get_ident()
+            time.sleep(0.05)
+
+        self.core.background(render_work, lambda _result: None)
+
+        def control_work() -> str:
+            seen["control_thread"] = threading.get_ident()
+            return "cleanup"
+
+        def finish(result: object) -> None:
+            seen["result"] = result
+            seen["done_core"] = threading.get_ident()
+            done.set()
+
+        self.core.control(control_work, finish)
+        self.assertTrue(done.wait(5))
+        self.assertEqual(seen["result"], "cleanup")
+        self.assertEqual(seen["done_core"], self.core.ident)
+        self.assertNotEqual(seen["control_thread"], self.core.ident)
+
+
 if __name__ == "__main__":
     unittest.main()

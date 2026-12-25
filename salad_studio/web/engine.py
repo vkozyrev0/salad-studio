@@ -47,7 +47,17 @@ class WebEngine:
             return 400, _refuse("bad_payload", "page and action are required")
         if not isinstance(args, dict):
             return 400, _refuse("bad_payload", "args must be an object")
-        return self.studio.core.call(self._act, page, action, args, False)
+        options = request.get("options") if isinstance(request.get("options"), dict) else {}
+        credentials = request.get("credentials") if isinstance(request.get("credentials"), dict) else {}
+        extras = {
+            "channel": str(request.get("channel") or "ui"),
+            "invocation_id": request.get("invocation_id"),
+            "correlation_id": request.get("correlation_id"),
+            "auth_kind": str(request.get("auth_kind") or "page_token"),
+            "options": dict(options),
+            "credentials": dict(credentials),
+        }
+        return self.studio.core.call(self._act, page, action, args, False, extras)
 
     # -- on the core thread
 
@@ -61,13 +71,17 @@ class WebEngine:
             "busy": self._busy(page_id),
         }
 
-    def _act(self, page: str, action: str, args: dict[str, Any], confirmed: bool) -> tuple[int, dict[str, Any]]:
+    def _act(self, page: str, action: str, args: dict[str, Any], confirmed: bool, extras: dict[str, Any] | None = None) -> tuple[int, dict[str, Any]]:
         from salad_studio.web.registry import ActionContext
 
         key = f"{page}.{action}"
         if self.studio.busy.get(key):
             return 409, {"ok": False, "error": {"kind": "busy", "message": f"{key} is already running"}}
         ctx = ActionContext(self.studio, page, action, args, confirmed=confirmed)
+        if extras:
+            for attr in ("channel", "invocation_id", "correlation_id", "auth_kind", "options", "credentials"):
+                if attr in extras and extras[attr] is not None:
+                    setattr(ctx, attr, extras[attr])
         self.studio.busy[key] = True
         try:
             result = self.studio.controllers.table.call(key, dict(args), ctx=ctx)
@@ -80,6 +94,9 @@ class WebEngine:
                                     pending=ctx.is_pending, action=action)
         self._note(ctx)
         reply = self._reply(page, ok=True, effects=ctx.effects, pending=ctx.is_pending, action=action)
+        if page == "server" and result.data is not None:
+            reply["result"] = result.data
+            reply["data"] = result.data
         if ctx.is_pending:
             reply["id"] = ctx.pending_id
         return 200, reply

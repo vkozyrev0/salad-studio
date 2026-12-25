@@ -26,8 +26,8 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-# What to hand back to restore_queue_ledger: (module, the path it shipped with).
-_SAVED: list[tuple[object, Path]] = []
+# What to hand back to restore_queue_ledger: (module, attr, path).
+_SAVED: list[tuple[object, str, Path]] = []
 _TMP: tempfile.TemporaryDirectory | None = None
 
 
@@ -42,16 +42,29 @@ def keep_queue_ledger_off_the_user_store() -> Path:
         _TMP = tempfile.TemporaryDirectory()
     ledger = Path(_TMP.name) / "studio-queue.json"
     for module in (top_queue, pkg_queue):
-        _SAVED.append((module, module.LEDGER_PATH))
+        _SAVED.append((module, "LEDGER_PATH", module.LEDGER_PATH))
         module.LEDGER_PATH = ledger
+    try:
+        import audit as top_audit, state_db as top_db
+        from salad_studio import audit as pkg_audit, state_db as pkg_db
+        for module, name, leaf in (
+            (top_db, "STATE_DB_PATH", "studio-state.sqlite3"),
+            (pkg_db, "STATE_DB_PATH", "studio-state.sqlite3"),
+            (top_audit, "AUDIT_PATH", "studio-audit.jsonl"),
+            (pkg_audit, "AUDIT_PATH", "studio-audit.jsonl"),
+        ):
+            _SAVED.append((module, name, getattr(module, name)))
+            setattr(module, name, Path(_TMP.name) / leaf)
+    except Exception:
+        pass
     return ledger
 
 
 def restore_queue_ledger() -> None:
     """Put the shipped ledger paths back and drop the temp directory."""
     global _TMP
-    for module, saved in reversed(_SAVED):
-        module.LEDGER_PATH = saved
+    for module, name, saved in reversed(_SAVED):
+        setattr(module, name, saved)
     _SAVED.clear()
     if _TMP is not None:
         _TMP.cleanup()

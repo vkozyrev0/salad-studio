@@ -306,5 +306,45 @@ class TokensOnTheServer(unittest.TestCase):
                                           "assist", "catalog", "import", "history", "queue", "logs"])
 
 
+class TokenScopeAndMigrationTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.root = Path(self._td.name)
+        self._orig = (tok.LOCAL_PATH, tok.TOKENS_MARKER_PATH, tok.default_path, tok.seed_from_defaults, tok.read_env_token)
+        tok.LOCAL_PATH = self.root / "studio-tok.json"
+        tok.TOKENS_MARKER_PATH = self.root / "studio-tok.migrated"
+        tok.default_path = lambda _kind: self.root / "missing-default"
+        tok.seed_from_defaults = lambda: []
+        tok.read_env_token = lambda _kind: "env-key"
+
+    def tearDown(self):
+        tok.LOCAL_PATH, tok.TOKENS_MARKER_PATH, tok.default_path, tok.seed_from_defaults, tok.read_env_token = self._orig
+
+    def test_scope_sentinel_blocks_fallthrough(self):
+        import credential_scope as cs
+        scope = cs.create_scope("s", {"salad": ""})
+        self.assertEqual(tok.read_token("salad", scope=scope), "")
+        self.assertEqual(tok.read_token("salad"), "env-key")
+
+    def test_migrate_legacy_writes_marker_and_tombstones(self):
+        legacy = self.root / "legacy-tok.json"
+        legacy.write_text('{"salad": "repo-key", "civitai": ""}', encoding="utf-8")
+        self.assertTrue(tok.migrate_legacy_token_file(legacy))
+        self.assertTrue(tok.TOKENS_MARKER_PATH.is_file())
+        self.assertIn("civitai", tok.tombstoned_kinds())
+        self.assertEqual(tok.read_token("salad"), "repo-key")
+        self.assertEqual(tok.read_token("civitai"), "")
+        self.assertFalse(tok.migrate_legacy_token_file(legacy))
+
+    def test_migrate_can_remove_legacy_plaintext_file(self):
+        legacy = self.root / "legacy-remove.json"
+        legacy.write_text('{"vast": "repo-vast"}', encoding="utf-8")
+        self.assertTrue(tok.migrate_legacy_token_file(legacy, remove_legacy=True))
+        self.assertFalse(legacy.exists())
+        self.assertEqual(tok.read_token("vast"), "repo-vast")
+
+
 if __name__ == "__main__":
     unittest.main()

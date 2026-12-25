@@ -245,5 +245,19 @@ class TokensStayOffTheUserStore(unittest.TestCase):
         self.assertEqual(after, before, "fetching a model wrote the real token store")
 
 
+class ModelCatalogStoreRootTest(unittest.TestCase):
+    def test_checkout_root_is_separate_from_store_root_env(self):
+        import credential_scope as cs
+        import model_catalog as catalog
+        from salad_studio.web import runtime
+        with mock.patch.dict(os.environ, {runtime.STORE_ROOT_ENV: str(Path(tempfile.gettempdir()) / "salad-store-test")}):
+            self.assertEqual(runtime.store_root(), Path(tempfile.gettempdir()) / "salad-store-test")
+            self.assertEqual(catalog.SALAD_STUDIO_HOME, Path(catalog.__file__).resolve().parent)
+        scope = cs.create_scope("mc-test", {"civitai": "key"})
+        with mock.patch("salad_studio.tokens.read_token", return_value="scoped") as read:
+            self.assertEqual(catalog.civitai_token(scope=scope), "scoped")
+        read.assert_called_once_with("civitai", scope=scope)
+
+
 if __name__ == "__main__":
     unittest.main()

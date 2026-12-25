@@ -19,7 +19,7 @@ try:
 except ImportError:  # sibling import when run from salad_studio
     from prompt_history import redact_request, request_stats
 
-CATALOG_PATH = Path.home() / ".config" / "salad" / "studio-prompt-catalog.json"
+CATALOG_PATH = (Path(__import__("os").environ["SACLI_STORE_ROOT"]).expanduser() if __import__("os").environ.get("SACLI_STORE_ROOT") else Path.home() / ".config" / "salad") / "studio-prompt-catalog.json"
 MAX_ENTRIES = 200
 _SLUG = re.compile(r"[^a-z0-9]+")
 

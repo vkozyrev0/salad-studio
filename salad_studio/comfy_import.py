@@ -2309,9 +2309,9 @@ def workflow_from_generation(gen: dict[str, Any] | None) -> str:
     return ""
 
 
-def fetch_civitai_image_pastes(image_id: str) -> dict[str, str]:
+def fetch_civitai_image_pastes(image_id: str, *, scope=None) -> dict[str, str]:
     """Generation-data text (Copy All) plus optional Comfy workflow JSON."""
-    img = ls.fetch_civitai_image(image_id)
+    img = ls.fetch_civitai_image(image_id, scope=scope)
     if not img:
         raise ValueError(f"Civitai image {image_id} was not found")
     gen = ls.unwrap_image_generation(img)
@@ -2558,6 +2558,7 @@ def import_to_request(
     metadata_text: str = "",
     knobs: dict[str, Any] | None = None,
     extras_path: Path | None = None,
+    scope=None,
 ) -> dict[str, Any]:
     """Dispatch Convert to an isolated path (Comfy / Draw Things / metadata)."""
     meta_text, wf_raw = split_pastes(metadata_text, workflow_text)
@@ -2565,7 +2566,7 @@ def import_to_request(
     img: dict[str, Any] | None = None
     image_id = ls.civitai_image_id(meta_text) or ls.civitai_image_id(wf_raw)
     if image_id:
-        img = ls.fetch_civitai_image(image_id)
+        img = ls.fetch_civitai_image(image_id, scope=scope)
         if img:
             hints = ls.lora_hints_from_generation(ls.unwrap_image_generation(img))
             rebuilt = generation_data_from_image(img)

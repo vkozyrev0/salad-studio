@@ -40,8 +40,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+import atomic
+
 CONFIG_HOME = Path.home() / ".config"
-USER_PATH = CONFIG_HOME / "salad" / "studio-metadata.json"
+USER_PATH = (Path(__import__("os").environ["SACLI_STORE_ROOT"]).expanduser() if __import__("os").environ.get("SACLI_STORE_ROOT") else CONFIG_HOME / "salad") / "studio-metadata.json"
 DEFAULT_PATH = Path(__file__).resolve().parent / "studio-metadata.json"
 
 # Routing keys, in the document's own vocabulary.
@@ -87,14 +89,57 @@ PROBE_KEYS = (
 )
 
 # The queue's idle-stop timeout, in seconds, when the document does not say.
-DEFAULT_IDLE_STOP_S = 3600
+DEFAULT_IDLE_STOP_S = 900
 IDLE_STOP = "idle_stop_s"
+META_VERSION = 2
+META_VERSION_KEY = "meta_version"
+
+# Shared server/CLI constants (Phase 0 of designs/salad-studio-cli.md).
+SERVER_VERSION = "0.1.0"
+SCHEMA_VERSION = 1
+MIN_SUPPORTED_SCHEMA = 1
+WAIT_MAX_S = 1800
+LEASE_CEILING_S = 7200
+IDLE_TICK_S = 15
+SERVER_IDLE_GRACE_S = 900
+MAINTENANCE_LOCK_CAP_MS = 5000
+RECONCILE_PROVIDER_DEADLINE_S = 30
+STATE_DB_MAX_BYTES = 256 * 1024 * 1024
+SPEC_BUDGET_BYTES = int(0.6 * STATE_DB_MAX_BYTES)
+CORE_PRUNE_TICK_S = 60
+PRUNE_BATCH_ROWS = 500
+CONFIRM_TTL_S = 600
+INVOCATION_TTL_S = 120
+LOCK_WAIT_S = 30
+MAX_LOCK_WAITERS = 16
+UI_PRIORITY_WAIT_S = 5
+MAX_PENDING_PER_LINE = 64
+MAX_NONTERMINAL = 256
+MAX_CONCURRENT_RENDERS = 4
+MAX_MUTATIONS_PER_MIN = 120
+MAX_OWNED_PAID_RESOURCES = 4
+OUTBOX_EXPORT_QUEUE = 4096
+OUTBOX_EXPORT_BATCH = 256
+OUTBOX_EXPORT_INTERVAL_S = 1
+AUTH_FAILURE_BUFFER = 100
+OUTBOX_PRUNE_S = 86400
+CLI_READY_TIMEOUT_S = 30
+BIND_REPROBE_S = 2
+MAX_ATTEMPTS = 6
+RETRY_SLEEP_S = 8
+DESTROY_MAX_ATTEMPTS = 6
+DESTROY_BACKOFF_S = (60, 300, 900, 3600, 7200, 7200)
+AUDIT_ROTATE_BYTES = 10 * 1024 * 1024
+AUDIT_ROTATE_COUNT = 5
+IDEMPOTENCY_RETENTION_S = 100800
+FINISHED_RETENTION_S = 14400
 
 
 def _empty(source: str, error: str) -> dict[str, Any]:
     """A document with nothing in it, plus why it could not be read."""
     return {
         "version": 0,
+        "meta_version": 0,
         "routing": {"families": {}},
         "queue": {IDLE_STOP: DEFAULT_IDLE_STOP_S},
         "prompt": {"role": "", "task": "", "rules": [], "reply_contract": "", "provenance": ""},
@@ -257,8 +302,14 @@ def normalise(data: dict[str, Any], *, source: str = "") -> dict[str, Any]:
         version = int(version)
     except (TypeError, ValueError):
         version = 0
+    meta_version = data.get(META_VERSION_KEY)
+    try:
+        meta_version = int(meta_version)
+    except (TypeError, ValueError):
+        meta_version = 0
     return {
         "version": version,
+        "meta_version": meta_version,
         "routing": {"families": _families(routing.get("families"))},
         "queue": {IDLE_STOP: idle_stop_s(queue.get(IDLE_STOP))},
         "prompt": {
@@ -290,6 +341,39 @@ def _read(path: Path) -> tuple[dict[str, Any] | None, str]:
     return data, ""
 
 
+def migrate_user_document(data: dict[str, Any], path: Path) -> tuple[dict[str, Any], str]:
+    """Rewrite a pre-v2 user document whose idle timeout is the old shipped 3600.
+
+    Only the shipped legacy value is migrated; any other value is an explicit
+    override. The rewrite is atomic; a write failure leaves the migrated values
+    in memory and returns a warning for ``error``.
+    """
+    if not isinstance(data, dict):
+        return data, ""
+    queue = data.get("queue") if isinstance(data.get("queue"), dict) else {}
+    raw_version = data.get(META_VERSION_KEY)
+    try:
+        has_version = int(raw_version) >= META_VERSION
+    except (TypeError, ValueError):
+        has_version = False
+    if has_version:
+        return data, ""
+    try:
+        idle = int(float(queue.get(IDLE_STOP)))
+    except (TypeError, ValueError):
+        return data, ""
+    if idle != 3600:
+        return data, ""
+    migrated = json.loads(json.dumps(data))
+    migrated[META_VERSION_KEY] = META_VERSION
+    migrated.setdefault("queue", {})[IDLE_STOP] = DEFAULT_IDLE_STOP_S
+    try:
+        atomic.write_text(path, json.dumps(migrated, indent=2) + "\n")
+    except OSError as exc:
+        return migrated, f"migration write failed for user metadata: {exc}"
+    return migrated, ""
+
+
 def load(path: Path | None = None) -> dict[str, Any]:
     """The metadata document, normalised, from ``path`` or the search order.
 
@@ -306,7 +390,11 @@ def load(path: Path | None = None) -> dict[str, Any]:
     if USER_PATH.is_file():
         data, error = _read(USER_PATH)
         if data is not None:
-            return normalise(data, source=str(USER_PATH))
+            migrated, warning = migrate_user_document(data, USER_PATH)
+            doc = normalise(migrated, source=str(USER_PATH))
+            if warning:
+                doc["error"] = warning
+            return doc
         fallback, _ = _read(DEFAULT_PATH)
         if fallback is None:
             return _empty(str(USER_PATH), error)

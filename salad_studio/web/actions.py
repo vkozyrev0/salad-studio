@@ -26,6 +26,15 @@ class DuplicateAction(RuntimeError):
     """Two handlers registered under one name. A typo, not a runtime condition."""
 
 
+class ActionFailure(Exception):
+    """A handler refusal carrying an explicit machine kind."""
+    def __init__(self, kind: str, message: str, field: str | None = None) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+        self.field = field
+
+
 @dataclass(frozen=True)
 class ActionError:
     kind: str
@@ -65,15 +74,31 @@ class Registry:
     """Actions by name. Register once at import; the table does not change while serving."""
 
     _actions: dict[str, tuple[Callable[..., Any], dict[str, type]]] = field(default_factory=dict)
+    _specs: dict[str, Any] = field(default_factory=dict)
+    strict_specs: bool = False
 
-    def action(self, name: str, *, need: Mapping[str, type] | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    def action(self, name: str, *, need: Mapping[str, type] | None = None, spec: Any | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         """Register ``fn`` under ``name``, requiring ``need``'s fields of its payload."""
         def register(fn: Callable[..., Any]) -> Callable[..., Any]:
             if name in self._actions:
                 raise DuplicateAction(f"{name} is registered twice")
+            resolved = spec
+            if resolved is None:
+                try:
+                    from salad_studio.web import action_catalog
+                    resolved = action_catalog.lookup(name)
+                except Exception:
+                    resolved = None
+            if self.strict_specs and resolved is None:
+                raise ValueError(f"{name} has no ActionSpec")
             self._actions[name] = (fn, dict(need or {}))
+            if resolved is not None:
+                self._specs[name] = resolved
             return fn
         return register
+
+    def specs(self) -> tuple[Any, ...]:
+        return tuple(self._specs[name] for name in sorted(self._specs))
 
     def names(self) -> tuple[str, ...]:
         return tuple(sorted(self._actions))
@@ -109,6 +134,8 @@ def to_error(exc: BaseException) -> ActionError:
     its text is left in the server's log rather than shown, because it may
     carry a key or a path the page has no business displaying.
     """
+    if isinstance(exc, ActionFailure):
+        return ActionError(exc.kind, exc.message, exc.field)
     if isinstance(exc, (ValueError, OSError)):
         return ActionError("refused", str(exc))
     detail = f"{type(exc).__name__} while running the action"

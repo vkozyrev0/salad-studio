@@ -39,3 +39,45 @@ def write_text(path: Path, text: str) -> None:
             os.unlink(tmp_name)
         except FileNotFoundError:
             pass
+
+
+def exclusive_create(path: Path, text: str) -> None:
+    """Create ``path`` and write ``text`` only when it does not exist."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(str(target), flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(text.encode("utf-8"))
+    except Exception:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+        raise
+    set_user_only(target)
+
+
+def set_user_only(path: Path) -> None:
+    """Best-effort user-only permissions for a secret/private file."""
+    target = Path(path)
+    try:
+        os.chmod(target, 0o600)
+    except OSError:
+        pass
+    if os.name == "nt":
+        try:
+            import subprocess
+            user = os.environ.get("USERNAME") or ""
+            if user:
+                subprocess.run(
+                    ["icacls", str(target), "/inheritance:r", "/grant:r", f"{user}:F"],
+                    check=False,
+                    capture_output=True,
+                    timeout=10,
+                )
+        except Exception:
+            pass

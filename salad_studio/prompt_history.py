@@ -16,8 +16,8 @@ from urllib.parse import urlparse
 
 import atomic  # noqa: E402  the leaf modules are imported top-level
 
-HISTORY_PATH = Path.home() / ".config" / "salad" / "studio-prompt-history.json"
-THUMBS_DIR = Path.home() / ".config" / "salad" / "studio-prompt-thumbs"
+HISTORY_PATH = (Path(__import__("os").environ["SACLI_STORE_ROOT"]).expanduser() if __import__("os").environ.get("SACLI_STORE_ROOT") else Path.home() / ".config" / "salad") / "studio-prompt-history.json"
+THUMBS_DIR = (Path(__import__("os").environ["SACLI_STORE_ROOT"]).expanduser() if __import__("os").environ.get("SACLI_STORE_ROOT") else Path.home() / ".config" / "salad") / "studio-prompt-thumbs"
 MAX_ENTRIES = 100
 THUMB_SIZE = (48, 48)
 

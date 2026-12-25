@@ -62,13 +62,15 @@ class StudioServer(ThreadingHTTPServer):
 
     def __init__(self, registry: Registry | None, *, dist: Path | None,
                  log: Callable[[str, str], None] | None = None,
-                 engine: Any = None, hub: events.Hub | None = None) -> None:
+                 engine: Any = None, hub: events.Hub | None = None,
+                 api_key: str | None = None) -> None:
         self.registry = registry
         self.engine = engine
         self.dist = Path(dist) if dist is not None else None
         self.hub = hub if hub is not None else events.Hub()
         self.log = log or (lambda _level, _text: None)
         self.run_token: str | None = None
+        self.api_key: str | None = (str(api_key).strip() if api_key else None) or None
         super().__init__((HOST, 0), StudioHandler)
         self.requested_port = 0
 
@@ -105,6 +107,7 @@ class StudioHandler(BaseHTTPRequestHandler):
     # needs the same bound, and neither that read's reset nor this one should
     # leak back to a request the client already answered.
     timeout = BODY_TIMEOUT_S
+    auth_kind = "page_token"
 
     def log_message(self, _fmt: str, *_args: Any) -> None:
         pass
@@ -171,6 +174,15 @@ class StudioHandler(BaseHTTPRequestHandler):
             return self._json(400, {"error": {"kind": "bad_payload", "message": "body must be JSON"}})
         if not isinstance(request, dict) or not isinstance(request.get("action"), str):
             return self._json(400, {"error": {"kind": "bad_payload", "message": "action is required"}})
+        if self.headers.get("X-Studio-Channel"):
+            request.setdefault("channel", self.headers.get("X-Studio-Channel"))
+        if self.headers.get("X-Studio-Invocation"):
+            request.setdefault("invocation_id", self.headers.get("X-Studio-Invocation"))
+            if self.headers.get("X-Studio-Invocation-End") == "1":
+                request.setdefault("invocation_end", True)
+        if self.headers.get("X-Studio-Correlation"):
+            request.setdefault("correlation_id", self.headers.get("X-Studio-Correlation"))
+        request.setdefault("auth_kind", getattr(self, "auth_kind", "page_token"))
         if self.server.engine is not None:
             try:
                 status, payload = self.server.engine.handle(request)
@@ -202,17 +214,19 @@ class StudioHandler(BaseHTTPRequestHandler):
         return (parsed.hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
 
     def _carries(self, query: str, query_token: bool) -> bool:
-        """Whether this request carries the token ``start`` minted.
-
-        A server that was never started has none, so nothing carries it.
-        """
+        """Whether this request carries the per-run page token or static API key."""
         wanted = getattr(self.server, "run_token", None)
-        if not wanted:
-            return False
         given = self.headers.get(TOKEN_HEADER) or ""
         if query_token:
             given = given or (parse_qs(query).get("token") or [""])[0]
-        return secrets.compare_digest(given.encode(), wanted.encode())
+        if wanted and given and secrets.compare_digest(given.encode(), wanted.encode()):
+            self.auth_kind = "page_token"
+            return True
+        key = getattr(self.server, "api_key", None)
+        if key and given and secrets.compare_digest(given.encode(), key.encode()):
+            self.auth_kind = "static_key"
+            return True
+        return False
 
     def _vary_token(self) -> None:
         """These files are cached for an hour, and a browser can fetch them with or without a query."""

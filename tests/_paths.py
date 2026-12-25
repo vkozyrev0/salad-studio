@@ -25,15 +25,19 @@ class _TempPaths:
         self._saved: list[tuple[object, str, object]] = []
 
     def __enter__(self) -> "_TempPaths":
+        import audit
         import image_deploy
         import profiles
+        import state_db
         import prompt_catalog
         import prompt_history
         import salad_queue
         import studio_meta
         import tokens
         import vast
+        from salad_studio import audit as pkg_audit
         from salad_studio import image_deploy as pkg_image_deploy
+        from salad_studio import state_db as pkg_state_db
         from salad_studio import profiles as pkg_profiles
         from salad_studio import prompt_catalog as pkg_prompt_catalog
         from salad_studio import prompt_history as pkg_prompt_history
@@ -53,6 +57,9 @@ class _TempPaths:
             (salad_queue, pkg_salad_queue, "LEDGER_PATH", "studio-queue.json"),
             (studio_meta, pkg_studio_meta, "USER_PATH", "studio-metadata.json"),
             (tokens, pkg_tokens, "LOCAL_PATH", "studio-tokens.json"),
+            (tokens, pkg_tokens, "TOKENS_MARKER_PATH", "studio-tokens.migrated"),
+            (state_db, pkg_state_db, "STATE_DB_PATH", "studio-state.sqlite3"),
+            (audit, pkg_audit, "AUDIT_PATH", "studio-audit.jsonl"),
         )
         for top, package, name, leaf in pairs:
             for module in (top, package):

@@ -33,3 +33,7 @@ tmp/
 *.crdownload
 *.part
 *.png.tmp
+
+# Local art-pipeline scratch scripts and state; not part of the studio.
+/_*.py
+/.dark_theme_state.json

@@ -29,18 +29,20 @@ class Studio:
     def __init__(self) -> None:
         # Imported here so a module that patches a store at import time still
         # gets the object this fixture moves.
+        import audit
         import image_deploy
         import lora_store
         import profiles
         import prompt_catalog
+        import state_db
         import prompt_history
         import salad_queue
         import studio_meta
         import tokens
         import vast
 
-        self._modules = [image_deploy, lora_store, profiles, prompt_catalog, prompt_history,
-                         salad_queue, studio_meta, tokens, vast]
+        self._modules = [audit, image_deploy, lora_store, profiles, prompt_catalog, prompt_history,
+                         salad_queue, state_db, studio_meta, tokens, vast]
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
         moves = {
@@ -53,6 +55,9 @@ class Studio:
             "LEDGER_PATH": root / "studio-queue.json",
             "LOCAL_PATH": root / "studio-tokens.json",
             "EXTRAS_PATH": root / "studio-loras.json",
+            "TOKENS_MARKER_PATH": root / "studio-tokens.migrated",
+            "STATE_DB_PATH": root / "studio-state.sqlite3",
+            "AUDIT_PATH": root / "studio-audit.jsonl",
         }
         self._saved: list[tuple[object, str, object]] = []
 

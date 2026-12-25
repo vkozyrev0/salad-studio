@@ -28,8 +28,10 @@ for p in (root, root / "salad_studio"):
 
 tmp = Path(tempfile.mkdtemp())
 
-import ai_helper, comfy_import, image_deploy, profiles, prompt_history, request_json
-import salad_queue, studio_log, studio_meta, tokens, vast
+import ai_helper, audit, comfy_import, credential_scope, image_deploy, profiles, prompt_history, provider_adapters, request_json
+import cli, cli_client, cli_format
+import resource_leases, salad_queue, state_db, studio_log, studio_meta, tokens, trace, vast
+from salad_studio.web import runtime
 
 # --- import layer: build the Comfy graph the replica will run -------------
 body = request_json.build_request(
@@ -180,8 +182,9 @@ class LayerSeparability(unittest.TestCase):
         for path in (TOOLS, PKG):
             if str(path) not in sys.path:
                 sys.path.insert(0, str(path))
-        for name in ("actions", "app", "controllers", "core", "engine", "events",
-                     "form", "pages", "registry", "server", "services", "shell"):
+        for name in ("action_catalog", "actions", "app", "controllers", "core", "engine", "events",
+                     "form", "health", "invocations", "outcomes", "pages", "registry", "runtime",
+                     "server", "server_actions", "services", "shell"):
             with self.subTest(module=name):
                 module = importlib.import_module(f"salad_studio.web.{name}")
                 self.assertNotIn("flet", getattr(module, "__dict__", {}))

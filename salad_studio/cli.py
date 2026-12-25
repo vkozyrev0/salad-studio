@@ -317,6 +317,134 @@ COMMON_OPTIONS = [
 ]
 
 
+EXIT_MEANINGS: list[dict[str, Any]] = [
+    {"code": 0, "meaning": "success"},
+    {"code": 1, "meaning": "action failed or refused"},
+    {"code": 2, "meaning": "usage or help-topic error"},
+    {"code": 3, "meaning": "confirmation required"},
+    {"code": 4, "meaning": "cannot reach or start the server"},
+    {"code": 5, "meaning": "interrupted or unknown outcome"},
+    {"code": 6, "meaning": "authentication or API key mismatch"},
+    {"code": 7, "meaning": "client/server version skew"},
+    {"code": 8, "meaning": "blocking wait timeout"},
+    {"code": 9, "meaning": "doctor unhealthy"},
+]
+
+GLOBAL_USAGE = "python sacli.py <verb> [options]  (or: python -m salad_studio.cli <verb> [options])"
+GLOBAL_EXAMPLES: list[str] = [
+    "python sacli.py --help",
+    "python sacli.py --help --json",
+    "python sacli.py call server.identity --json",
+    "python sacli.py queue list --json",
+    "python sacli.py server status --json",
+    "python sacli.py validate --request-file request.json --json",
+    "python sacli.py server --help",
+]
+
+# Sub-verb help detail. Options not listed here fall back to the parent verb's
+# options; every sub-verb gets explicit usage and examples so JSON consumers and
+# terminal users see the right invocation instead of only the parent summary.
+SUBCOMMAND_DETAILS: dict[tuple[str, str], dict[str, Any]] = {
+    ("queue", "list"): {
+        "usage": "sacli queue list [--state STATE] [--json]",
+        "flags": ["--state", "--json"],
+        "examples": ["sacli queue list --json", "sacli queue list --state queued --json"],
+    },
+    ("queue", "cancel"): {
+        "usage": "sacli queue cancel <job_id> [--json]",
+        "flags": ["--json"],
+        "examples": ["sacli queue cancel 12 --json"],
+    },
+    ("queue", "retry"): {
+        "usage": "sacli queue retry <job_id> [--json]",
+        "flags": ["--json"],
+        "examples": ["sacli queue retry 12 --json"],
+    },
+    ("import", "convert"): {
+        "usage": "sacli import convert [--paste-file PATH] [--json]",
+        "flags": ["--paste-file", "--json"],
+        "examples": ["sacli import convert --paste-file paste.txt --json"],
+    },
+    ("profile", "list"): {
+        "usage": "sacli profile list [--json]",
+        "flags": ["--json"],
+        "examples": ["sacli profile list --json"],
+    },
+    ("server", "start"): {
+        "usage": "sacli server start [--port PORT] [--json]",
+        "flags": ["--port", "--json"],
+        "examples": ["sacli server start --port 0 --json"],
+    },
+    ("server", "restart"): {
+        "usage": "sacli server restart [--port PORT] [--drain|--force] [--timeout DURATION] [--abandon] [--json]",
+        "flags": ["--port", "--drain", "--force", "--timeout", "--abandon", "--json"],
+        "examples": ["sacli server restart --force --json"],
+    },
+    ("server", "status"): {
+        "usage": "sacli server status [--json]",
+        "flags": ["--json"],
+        "examples": ["sacli server status --json"],
+    },
+    ("server", "stop"): {
+        "usage": "sacli server stop [--drain|--force] [--timeout DURATION] [--abandon] [--json]",
+        "flags": ["--drain", "--force", "--timeout", "--abandon", "--json"],
+        "examples": ["sacli server stop --force --json", "sacli server stop --drain --timeout 300 --json"],
+    },
+    ("server", "attach"): {
+        "usage": "sacli server attach [--json]",
+        "flags": ["--json"],
+        "examples": ["sacli server attach --json"],
+    },
+    ("downgrade", "check"): {
+        "usage": "sacli downgrade check [--json]",
+        "flags": ["--json"],
+        "examples": ["sacli downgrade check --json"],
+    },
+    ("auth", "set"): {
+        "usage": "sacli auth set [--api-key-file PATH | --stdin] [--restart] [--abandon] [--json]",
+        "flags": ["--api-key-file", "--stdin", "--restart", "--abandon", "--json"],
+        "examples": [
+            "Get-Content new-key.txt -Raw | sacli auth set --restart --json",
+            "sacli auth set --api-key-file new-key.txt --json",
+        ],
+    },
+    ("auth", "show"): {
+        "usage": "sacli auth show [--json]",
+        "flags": ["--json"],
+        "examples": ["sacli auth show --json"],
+    },
+}
+
+
+def _select_options(entry: dict[str, Any], flags: list[str] | None) -> list[dict[str, Any]]:
+    options = list(entry.get("options", []))
+    if flags is None:
+        return options
+    wanted = set(flags)
+    selected = [opt for opt in options if str(opt.get("flag", "")).split()[0] in wanted]
+    return selected or options
+
+
+def _enrich_subcommand(verb_name: str, sub: dict[str, Any], parent: dict[str, Any]) -> dict[str, Any]:
+    detail = SUBCOMMAND_DETAILS.get((verb_name, sub["name"]), {})
+    return {
+        **sub,
+        "help_command": f"sacli {verb_name} {sub['name']} --help",
+        "usage": detail.get("usage", parent.get("usage", "")),
+        "options": _select_options(parent, detail.get("flags")),
+        "examples": detail.get("examples", list(parent.get("examples", []))),
+    }
+
+
+def _enrich_verb(entry: dict[str, Any]) -> dict[str, Any]:
+    enriched = dict(entry)
+    enriched["help_command"] = f"sacli {entry['name']} --help"
+    enriched["subcommands"] = [
+        _enrich_subcommand(entry["name"], sub, entry) for sub in entry.get("subcommands", [])
+    ]
+    return enriched
+
+
 def _find_help_entry(name: str | None) -> dict[str, Any] | None:
     if not name:
         return None
@@ -327,19 +455,72 @@ def _find_help_entry(name: str | None) -> dict[str, Any] | None:
 
 
 def _help_payload(target: str | None = None, sub: str | None = None) -> dict[str, Any]:
+    enriched_verbs = [_enrich_verb(entry) for entry in CLI_HELP]
     if target:
-        entry = _find_help_entry(target)
+        entry = next((item for item in enriched_verbs if item["name"] == target), None)
         if entry is None:
-            return {"schema": 1, "error": f"unknown verb {target}", "verbs": CLI_HELP, "common_options": COMMON_OPTIONS}
+            return {
+                "schema": 1,
+                "error": f"unknown verb {target}",
+                "verbs": enriched_verbs,
+                "common_options": COMMON_OPTIONS,
+                "exit_codes": list(range(10)),
+                "exit_meanings": EXIT_MEANINGS,
+            }
         data = dict(entry)
+        selected_subcommand: dict[str, Any] | None = None
         if sub:
-            sub_entry = next((s for s in entry.get("subcommands", []) if s["name"] == sub), None)
-            if sub_entry is None:
-                return {"schema": 1, "error": f"unknown sub-verb {sub} for {target}", "verb": entry, "common_options": COMMON_OPTIONS}
-            data = {**entry, "selected_subcommand": sub_entry}
+            selected_subcommand = next((item for item in entry.get("subcommands", []) if item["name"] == sub), None)
+            if selected_subcommand is None:
+                return {
+                    "schema": 1,
+                    "error": f"unknown sub-verb {sub} for {target}",
+                    "verb": entry,
+                    "common_options": COMMON_OPTIONS,
+                    "exit_codes": list(range(10)),
+                    "exit_meanings": EXIT_MEANINGS,
+                }
+            data = {
+                **entry,
+                "selected_subcommand": selected_subcommand,
+                "subcommand": selected_subcommand,
+                "usage": selected_subcommand["usage"],
+                "options": selected_subcommand["options"],
+                "examples": selected_subcommand["examples"],
+                "help_command": selected_subcommand["help_command"],
+            }
         data["common_options"] = COMMON_OPTIONS
-        return {"schema": 1, "verb": data, "actions": action_catalog.catalogue() if target == "call" else [], "exit_codes": list(range(10))}
-    return {"schema": 1, "cli": {"verbs": CLI_HELP, "common_options": COMMON_OPTIONS}, "actions": action_catalog.catalogue(), "exit_codes": list(range(10))}
+        payload: dict[str, Any] = {
+            "schema": 1,
+            "verb": data,
+            "usage": data.get("usage", ""),
+            "options": data.get("options", []),
+            "examples": data.get("examples", []),
+            "common_options": COMMON_OPTIONS,
+            "actions": action_catalog.catalogue() if target == "call" else [],
+            "exit_codes": list(range(10)),
+            "exit_meanings": EXIT_MEANINGS,
+        }
+        if selected_subcommand is not None:
+            payload["subcommand"] = selected_subcommand
+            payload["verb_name"] = target
+        return payload
+    return {
+        "schema": 1,
+        "cli": {
+            "name": "sacli",
+            "usage": GLOBAL_USAGE,
+            "verbs": enriched_verbs,
+            "common_options": COMMON_OPTIONS,
+            "examples": GLOBAL_EXAMPLES,
+        },
+        "usage": GLOBAL_USAGE,
+        "examples": GLOBAL_EXAMPLES,
+        "common_options": COMMON_OPTIONS,
+        "actions": action_catalog.catalogue(),
+        "exit_codes": list(range(10)),
+        "exit_meanings": EXIT_MEANINGS,
+    }
 
 
 def _print_help(target: str | None = None, sub: str | None = None, *, as_json: bool = False) -> int:
@@ -358,13 +539,13 @@ def _print_help(target: str | None = None, sub: str | None = None, *, as_json: b
         if "selected_subcommand" in entry:
             sub_entry = entry["selected_subcommand"]
             print(f"{entry['name']} {sub_entry['name']} - {sub_entry['summary']}")
-            print(f"\nUsage: {entry['usage']}")
+            print(f"\nUsage: {sub_entry.get('usage', entry['usage'])}")
             print("\nOptions:")
-            for opt in entry.get("options", []):
+            for opt in sub_entry.get("options", entry.get("options", [])):
                 print(f"  {opt['flag']:<22} {opt['description']}")
-            if entry.get("examples"):
+            if sub_entry.get("examples"):
                 print("\nExamples:")
-                for ex in entry["examples"]:
+                for ex in sub_entry["examples"]:
                     print(f"  {ex}")
             return 0
         print(f"{entry['name']} - {entry['summary']}")

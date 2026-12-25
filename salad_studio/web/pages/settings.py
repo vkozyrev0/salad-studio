@@ -125,9 +125,14 @@ class SettingsController:
             ctx.note(f"Refused: {request_json.unet_label(unet)} is not one of this profile's checkpoints",
                      level="warn")
             return self.state()
-        stored.checkpoints = [unet] + [c for c in stored.checkpoints if c != unet]
-        profiles.upsert(stored)
-        self.studio.profile = stored
+        updated = stored
+        if payload.get("persist") is False:
+            import copy
+            updated = copy.deepcopy(stored)
+        updated.checkpoints = [unet] + [c for c in updated.checkpoints if c != unet]
+        if payload.get("persist") is not False:
+            profiles.upsert(updated)
+        self.studio.profile = updated
         self.studio.publish()
         ctx.note(f"Checkpoint {unet} leads the profile's list", level="ok")
         return self.state()

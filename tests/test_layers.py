@@ -181,8 +181,9 @@ class LayerSeparability(unittest.TestCase):
         for path in (TOOLS, PKG):
             if str(path) not in sys.path:
                 sys.path.insert(0, str(path))
-        for name in ("actions", "app", "controllers", "core", "engine", "events",
-                     "form", "pages", "registry", "runtime", "server", "services", "shell"):
+        for name in ("action_catalog", "actions", "app", "controllers", "core", "engine", "events",
+                     "form", "health", "invocations", "outcomes", "pages", "registry", "runtime",
+                     "server", "server_actions", "services", "shell"):
             with self.subTest(module=name):
                 module = importlib.import_module(f"salad_studio.web.{name}")
                 self.assertNotIn("flet", getattr(module, "__dict__", {}))

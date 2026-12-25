@@ -145,6 +145,15 @@ class _StudioTest(unittest.TestCase):
 
     def background(self, action: str, args: dict | None = None) -> dict:
         _data, ctx = self.act(action, args)
+        if not ctx.is_pending and any(e.get("kind") == "confirm" for e in ctx.effects):
+            status, done = self.made.engine.handle({"confirm": effect_token({"effects": ctx.effects})})
+            self.assertEqual(status, 200, done)
+            if done.get("pending"):
+                state = self.settled("config", done.get("action") or action)
+            else:
+                state = done.get("state", {}).get("vast", self.state())
+            line = self.studio.note_line.as_dict()
+            return {"state": state, "effects": done.get("effects") or [], "note": (line["text"], line["level"]), "error": done.get("error") or None}
         self.assertTrue(ctx.is_pending, f"{action} answered without the work")
         state = self.settled("config", action)
         self.assertIsNotNone(ctx.note_text, f"{action} never reported")
@@ -224,6 +233,20 @@ class StoredKeys(_StudioTest):
 
 
 class Money(_StudioTest):
+
+    def test_set_replace_policy_confirms_and_saves(self) -> None:
+        reply = self.ok("set_replace_policy", {"enabled": True, "max_price": 1.5})
+        [effect] = [e for e in reply["effects"] if e.get("kind") == "confirm"]
+        self.assertIn("widens=True", effect["body"])
+        status, done = self.made.engine.handle({"confirm": effect["token"]})
+        self.assertEqual(status, 200, done)
+        self.assertTrue(vast.load_doc()["replace"]["enabled"])
+        self.assertEqual(vast.load_doc()["replace"]["max_price"], 1.5)
+
+    def test_destroy_instance_unknown_row_is_refused(self) -> None:
+        reply = self.ok("destroy_instance", {"row_key": "no-such-row"})
+        self.assertEqual(reply["note"][1], "warn")
+        self.assertEqual(reply["effects"], [])
     def test_rent_without_the_yes_asks_first_and_starts_nothing(self) -> None:
         self.offers("RTX 5090")
         self.ok("select_offer", {"index": 0})

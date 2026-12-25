@@ -75,5 +75,17 @@ class FormTest(unittest.TestCase):
         self.assertEqual(out.checkpoints, profiles.seed_checkpoints("klein"))
 
 
+class FormSnapshotTest(unittest.TestCase):
+    def test_form_snapshot_restore(self):
+        from salad_studio.web.form import Form
+        form = Form(name="a", width="512", selected_loras=["l1"])
+        snap = form.snapshot()
+        form.name = "b"
+        form.width = "1024"
+        form.selected_loras.append("l2")
+        form.restore(snap)
+        self.assertEqual((form.name, form.width, form.selected_loras), ("a", "512", ["l1"]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -87,6 +87,8 @@ def build(*, dist: Path | None = DIST, timers: bool = True, probe_after_ms: int 
     core = Core().start()
     hub = Hub()
     shell = Shell(core, hub)
+    from salad_studio.web.health import HealthSnapshot
+    shell.health = HealthSnapshot()
     core.on_error = lambda exc: shell.services.log("error", f"core: {type(exc).__name__}: {exc}")
     shell.controllers = Controllers(shell)
     shell.services.start(timers=timers, probe_after_ms=probe_after_ms)
@@ -97,10 +99,16 @@ def build(*, dist: Path | None = DIST, timers: bool = True, probe_after_ms: int 
     install = getattr(pages, "install", None) or getattr(pages, "add_all")
     install(shell.controllers)
 
+    page_names = list(shell.controllers.table.names())
+    from salad_studio.web import action_catalog
+    action_catalog.build_specs([(name, tuple()) for name in page_names])
+    from salad_studio.web import server_actions
     engine = WebEngine(shell)
     shell.engine = engine
     server = StudioServer(shell.controllers.table, dist=dist, log=shell.services.log,
                           engine=engine, hub=hub)
+    shell.server = server
+    server_actions.register_server_actions(shell.controllers.table, shell)
     return Studio(core, hub, shell, server)
 
 

@@ -102,13 +102,10 @@ class TokensController:
         return self.state()
 
     def reveal(self, payload: dict[str, Any], *, ctx: Any) -> dict[str, Any]:
-        """One row's Show: hand that row's saved key to the page that asked.
-
-        The key travels in this reply only. ``state`` still carries no key, and
-        a reveal is not published to the event stream, so no other tab and no
-        later page read ever sees it. It writes nothing: reading a key back is
-        not saving it.
-        """
+        """One row's Show: hand that row's saved key to the page that asked."""
+        if getattr(ctx, "auth_kind", "page_token") != "page_token" or getattr(ctx, "channel", "ui") == "cli":
+            from salad_studio.web.actions import ActionFailure
+            raise ActionFailure("page_only", "token reveal requires the page token")
         kind = payload["id"]
         if kind not in dict(SLOTS):
             ctx.note(f"Refused: {kind!r} is not a provider key", level="warn")

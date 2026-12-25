@@ -310,7 +310,7 @@ controller per page. No module in this package imports a UI toolkit, and
 
 | Layer | Modules |
 |---|---|
-| Server | `server.py`, `engine.py`, `core.py`, `actions.py`, `events.py`, `shell.py`, `services.py`, `form.py`, `registry.py`, `app.py`, `controllers.py`, `runtime.py`, `__main__.py`; one controller per page in `web/pages/` |
+| Server | `server.py`, `engine.py`, `core.py`, `actions.py`, `events.py`, `shell.py`, `services.py`, `form.py`, `registry.py`, `app.py`, `controllers.py`, `runtime.py`, `health.py`, `action_catalog.py`, `invocations.py`, `outcomes.py`, `server_actions.py`, `__main__.py`; one controller per page in `web/pages/` |
 | Page | `ui/src/app/` (Angular); `ui/src/styles.css` owns the palette and type tokens |
 | Import | `comfy_import.py`, `civitai_verify.py`, `request_json.py`, `graph_model.py` |
 | Persistence | `atomic.py`, `tokens.py`, `prompt_history.py`, `prompt_catalog.py`, `lora_store.py`, `profiles.py`, `hostings.py`, `studio_meta.py`, `provider_adapters.py`, `state_db.py`, `credential_scope.py`, `trace.py`, `audit.py`, `resource_leases.py` |
@@ -353,7 +353,7 @@ the root [`README.md`](../README.md) (Configuration, Known limitations).
 Run the commands separately:
 
 ```
-python -m unittest discover -s tests -p "test_*.py"    # 1223 tests, ~35 s
+python -m unittest discover -s tests -p "test_*.py"    # 1239 tests, ~35 s
 python test_salad_comfy_live_findings.py               # root structural checks
 cd salad_klein && python -m unittest discover -p "test_*.py"   # 18 tests
 ```

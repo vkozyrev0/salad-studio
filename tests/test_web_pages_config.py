@@ -185,8 +185,11 @@ class ConfigTest(unittest.TestCase):
         salad_status.list_gpu_classes = lambda key: []
         try:
             self.call("set_policy", image="typed/image:2", us_only=True, gpu_classes=["gpu-1"])
-            _ctx, state = self.call("apply_policy")
+            ctx, state = self.call("apply_policy")
             self.assertIn("open", state["policy"])
+            effect = next(e for e in ctx.effects if e.get("kind") == "confirm")
+            status, _done = self.engine.handle({"confirm": effect["token"]})
+            self.assertEqual(status, 200, _done)
             reply = self.wait_done()
         finally:
             salad_status.apply_policy, salad_status.list_gpu_classes = saved

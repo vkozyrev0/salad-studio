@@ -127,6 +127,8 @@ class ConfigController:
             ("remove_vast", self.remove_vast), ("save_vast", self.save_vast),
             ("set_vast_gpus", self.set_vast_gpus), ("search_offers", self.search_offers),
             ("rent_offer", self.rent_offer), ("replace_destroyed", self.replace_destroyed),
+            ("start_group", self.start_group), ("destroy_instance", self.destroy_instance),
+            ("set_replace_policy", self.set_replace_policy),
         ):
             table.action(f"config.{name}")(fn)
 
@@ -587,6 +589,19 @@ class ConfigController:
             ctx.note("Refused: the gateway URL is empty", level="warn")
             return self.state()
         policy = self._policy_document()
+        if not ctx.confirmed:
+            ctx.effects.append({
+                "kind": "confirm",
+                "token": self.studio.issue_confirm("config", "apply_policy", {"policy": policy}),
+                "title": "Apply policy to the Salad group",
+                "body": (f"Apply image {policy.get('image')} with GPU classes {policy.get('gpu_classes')} "
+                         f"and country codes {policy.get('country_codes')}?"),
+                "target": {"profile": self.studio.profile.name, "gateway": gateway},
+            })
+            return self.state()
+        bound = payload.get("policy") if isinstance(payload.get("policy"), dict) else None
+        if bound is not None:
+            policy = bound
         key = self.studio.services.salad_key()
 
         def work() -> Any:
@@ -841,6 +856,25 @@ class ConfigController:
                 "body": f"Rent {vast.offer_label(offer)}? This spends money on your vast.ai account.",
             })
             return self.state()
+        if not ctx.confirmed:
+            ctx.effects.append({
+                "kind": "confirm",
+                "token": self.studio.issue_confirm("config", "replace_destroyed", {"criteria": criteria, "image": image}),
+                "title": "Replace destroyed Vast.ai instance",
+                "body": (f"Rent a replacement with GPU models {criteria.get('gpu_names')} up to "
+                         f"${criteria.get('max_price')}/hr using image {image}?"),
+                "target": {"profile": self.studio.profile.name, "provider": "vast", "resource_id": row.get("id")},
+                "offer": {"id": None, "gpu": ",".join(criteria.get("gpu_names") or []), "price": None,
+                          "ceiling": criteria.get("max_price")},
+                "image": image,
+            })
+            return self.state()
+        bound_criteria = payload.get("criteria")
+        if isinstance(bound_criteria, dict):
+            criteria = bound_criteria
+        bound_image = str(payload.get("image") or "")
+        if bound_image:
+            image = bound_image
         key = self.studio.services.token("vast")
         env = vast.replacement_env(
             hf_token=self.studio.services.token("huggingface"),
@@ -878,6 +912,25 @@ class ConfigController:
         if not image:
             entry = image_deploy.entry_by_ref(_image_entries(image_deploy.load_settings()), self._image_ref(payload))
             image = str((entry or {}).get("tag") or "")
+        if not ctx.confirmed:
+            ctx.effects.append({
+                "kind": "confirm",
+                "token": self.studio.issue_confirm("config", "replace_destroyed", {"criteria": criteria, "image": image}),
+                "title": "Replace destroyed Vast.ai instance",
+                "body": (f"Rent a replacement with GPU models {criteria.get('gpu_names')} up to "
+                         f"${criteria.get('max_price')}/hr using image {image}?"),
+                "target": {"profile": self.studio.profile.name, "provider": "vast", "resource_id": row.get("id")},
+                "offer": {"id": None, "gpu": ",".join(criteria.get("gpu_names") or []), "price": None,
+                          "ceiling": criteria.get("max_price")},
+                "image": image,
+            })
+            return self.state()
+        bound_criteria = payload.get("criteria")
+        if isinstance(bound_criteria, dict):
+            criteria = bound_criteria
+        bound_image = str(payload.get("image") or "")
+        if bound_image:
+            image = bound_image
         key = self.studio.services.token("vast")
         env = vast.replacement_env(
             hf_token=self.studio.services.token("huggingface"),
@@ -897,6 +950,115 @@ class ConfigController:
 
         ctx.background(work, done)
         ctx.note("Replacing the instance…")
+        return self.state()
+
+
+    # -- Phase 3 server-side gated lifecycle actions
+
+    def start_group(self, payload: dict[str, Any], *, ctx: Any) -> dict[str, Any]:
+        gateway = self._gateway()
+        if not gateway:
+            ctx.note("Refused: the gateway URL is empty", level="warn")
+            return self.state()
+        if not ctx.confirmed:
+            ctx.effects.append({
+                "kind": "confirm",
+                "token": self.studio.issue_confirm("config", "start_group", {"profile": self.studio.profile.name, "gateway": gateway}),
+                "title": "Start Salad group",
+                "body": f"Start the Salad container group at {gateway}? This may spend money while it runs.",
+                "target": {"profile": self.studio.profile.name, "provider": "salad", "gateway": gateway},
+            })
+            return self.state()
+        gateway = str(payload.get("gateway") or gateway)
+        key = self.studio.services.salad_key()
+
+        def work() -> Any:
+            return salad_status._group_action("start", gateway, key)
+
+        def done(result: Any) -> None:
+            if isinstance(result, Exception):
+                ctx.dialog("Salad Studio", str(result), level="error")
+                return
+            status, body = result
+            ok = int(status) in (200, 201, 202)
+            ctx.note("Started the Salad group" if ok else f"Salad refused: {body}", level="ok" if ok else "error")
+
+        ctx.background(work, done)
+        ctx.note("Starting the Salad group.")
+        return self.state()
+
+    def destroy_instance(self, payload: dict[str, Any], *, ctx: Any) -> dict[str, Any]:
+        row_key = str(payload.get("row_key") or "").strip()
+        doc = vast.load_doc()
+        row = next((r for r in (doc.get("instances") or []) if vast.row_key(r) == row_key), None)
+        if row is None:
+            ctx.note("Refused: no Vast.ai instance matches that row_key", level="warn")
+            return self.state()
+        if payload.get("acknowledge_abandoned"):
+            if not ctx.confirmed:
+                ctx.effects.append({
+                    "kind": "confirm",
+                    "token": self.studio.issue_confirm("config", "destroy_instance", {"row_key": row_key, "acknowledge_abandoned": True}),
+                    "title": "Acknowledge abandoned instance",
+                    "body": f"Acknowledge the abandoned Vast.ai instance {vast.row_label(row)}?",
+                    "target": {"provider": "vast", "resource_id": row.get("id")},
+                })
+                return self.state()
+            row_after = dict(row)
+            row_after["state"] = "abandoned_acknowledged"
+            doc["instances"] = [row_after if vast.row_key(r) == row_key else r for r in doc.get("instances") or []]
+            vast.save_doc(doc)
+            ctx.note("Acknowledged abandoned instance", level="ok")
+            return self.state()
+        if not ctx.confirmed:
+            ctx.effects.append({
+                "kind": "confirm",
+                "token": self.studio.issue_confirm("config", "destroy_instance", {"row_key": row_key}),
+                "title": "Destroy Vast.ai instance",
+                "body": f"Destroy Vast.ai instance {vast.row_label(row)}? This permanently stops billing.",
+                "target": {"provider": "vast", "resource_id": row.get("id")},
+            })
+            return self.state()
+        key = self.studio.services.token("vast")
+        contract = row.get("id")
+
+        def work() -> Any:
+            return vast.delete_instance(key, contract)
+
+        def done(result: Any) -> None:
+            if isinstance(result, Exception):
+                ctx.dialog("Salad Studio", str(result), level="error")
+                return
+            ctx.note(f"Destroy: {result.get('outcome')}", level="ok" if result.get("outcome") in ("provider_confirmed", "already_absent") else "warn")
+
+        ctx.background(work, done)
+        ctx.note("Destroying the Vast.ai instance.")
+        return self.state()
+
+    def set_replace_policy(self, payload: dict[str, Any], *, ctx: Any) -> dict[str, Any]:
+        doc = vast.load_doc()
+        current = vast.clean_replace(doc.get("replace"))
+        requested = vast.clean_replace({**current, **payload})
+        diff = {
+            "enabled": [bool(current.get("enabled")), bool(requested.get("enabled"))] if bool(current.get("enabled")) != bool(requested.get("enabled")) else None,
+            "max_price": [current.get("max_price"), requested.get("max_price")] if requested.get("max_price") != current.get("max_price") else None,
+            "gpu_names": [current.get("gpu_names"), requested.get("gpu_names")] if requested.get("gpu_names") != current.get("gpu_names") else None,
+        }
+        widening = bool(requested.get("enabled") and not current.get("enabled")) or float(requested.get("max_price") or 0) > float(current.get("max_price") or 0) or any(g not in (current.get("gpu_names") or []) for g in (requested.get("gpu_names") or []))
+        if not ctx.confirmed:
+            ctx.effects.append({
+                "kind": "confirm",
+                "token": self.studio.issue_confirm("config", "set_replace_policy", {"current": current, "requested": requested, "widening": widening}),
+                "title": "Update Vast.ai replacement policy",
+                "body": f"Set replacement enabled={requested.get('enabled')}, max_price=${requested.get('max_price')}/hr, GPUs={requested.get('gpu_names')}? widens={widening}",
+            })
+            return self.state()
+        bound = payload.get("requested") if isinstance(payload.get("requested"), dict) else None
+        if bound is not None:
+            requested = vast.clean_replace(bound)
+        doc["replace"] = vast.clean_replace(requested)
+        vast.save_doc(doc)
+        ctx.note("Saved the replacement policy", level="ok")
         return self.state()
 
 

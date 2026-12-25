@@ -19,8 +19,17 @@ def main(argv: list[str] | None = None) -> None:
 
         print(f"Background-removal model {cutout.DEFAULT_MODEL} is in {cutout.prefetch()}")
         return
-    port = next((int(arg) for arg in args if arg.isdigit()), 0)
-    app.run(port=port, open_browser="--no-open" not in args)
+    port = 0
+    for idx, arg in enumerate(args):
+        if arg == "--port" and idx + 1 < len(args) and args[idx + 1].isdigit():
+            port = int(args[idx + 1])
+        elif arg.isdigit() and "--port" not in args[:idx]:
+            port = int(arg)
+    headless = "--headless" in args
+    if headless:
+        app.run(port=port, open_browser=False, dist=None)
+    else:
+        app.run(port=port, open_browser="--no-open" not in args)
 
 
 if __name__ == "__main__":

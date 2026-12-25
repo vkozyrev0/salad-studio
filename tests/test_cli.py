@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+for p in (ROOT, ROOT / "salad_studio"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+from salad_studio import cli
+
+
+class CliTest(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.root = Path(self._td.name)
+
+    def _run(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(argv)
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_help_and_help_json_offline(self):
+        rc, out, _ = self._run(["--help"])
+        self.assertEqual(rc, 0)
+        self.assertIn("sacli", out)
+        rc, out, _ = self._run(["--help", "--json"])
+        self.assertEqual(rc, 0)
+        data = json.loads(out)
+        self.assertEqual(data["schema"], 1)
+        self.assertGreaterEqual(len(data["actions"]), 101)
+        self.assertTrue(any(v["name"] == "call" for v in data["cli"]["verbs"]))
+
+    def test_version_offline(self):
+        with mock.patch.dict(os.environ, {"SACLI_STORE_ROOT": str(self.root)}):
+            rc, out, _ = self._run(["--version"])
+        self.assertEqual(rc, 0)
+        self.assertIn("schema_version", json.loads(out))
+
+    def test_validate_local_file_and_failure(self):
+        good = self.root / "good.json"
+        good.write_text(json.dumps({"prompt": {"1": {"class_type": "X"}}}), encoding="utf-8")
+        rc, out, _ = self._run(["validate", "--request-file", str(good), "--json"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(json.loads(out)["data"]["valid"])
+        bad = self.root / "bad.json"
+        bad.write_text("not json", encoding="utf-8")
+        rc, out, _ = self._run(["validate", "--request-file", str(bad), "--json"])
+        self.assertEqual(rc, 1)
+        self.assertFalse(json.loads(out)["data"]["valid"])
+
+    def test_usage_error_exit(self):
+        rc, _out, err = self._run(["call", "bad"])
+        self.assertEqual(rc, 2)
+        self.assertIn("page", err.lower())
+
+    def test_auth_show_and_set_with_temp_root(self):
+        with mock.patch.dict(os.environ, {"SACLI_STORE_ROOT": str(self.root)}):
+            rc, out, _ = self._run(["auth", "show", "--json"])
+            self.assertEqual(rc, 0)
+            self.assertIn("fingerprint", json.loads(out)["data"])
+            with mock.patch.dict(os.environ, {"SACLI_STORE_ROOT": str(self.root), "SACLI_API_KEY": "new-secret"}, clear=False):
+                rc, out, _ = self._run(["auth", "set", "--json"])
+            self.assertEqual(rc, 0)
+            self.assertTrue((self.root / "studio-api-key").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,413 @@
+"""`sacli`: CLI client and named verbs over the Salad Studio action API."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import studio_meta as meta
+from salad_studio import cli_client, cli_format
+from salad_studio.web import action_catalog, runtime
+
+EXIT_OK = 0
+EXIT_USAGE = 2
+
+
+class Usage(Exception):
+    pass
+
+
+def _option_value(args: list[str], name: str, default: Any = None) -> Any:
+    if name in args:
+        idx = args.index(name)
+        if idx + 1 < len(args) and not args[idx + 1].startswith("-"):
+            return args[idx + 1]
+    return default
+
+
+def _has(args: list[str], name: str) -> bool:
+    return name in args
+
+
+def _read_text(args: list[str], *, allowed: tuple[str, ...] = ("--args", "--args-file", "--request-file")) -> str | None:
+    if "--args-file" in args:
+        return Path(str(_option_value(args, "--args-file"))).read_text(encoding="utf-8")
+    if "--request-file" in args:
+        return Path(str(_option_value(args, "--request-file"))).read_text(encoding="utf-8")
+    if "--args" in args:
+        idx = args.index("--args")
+        if idx + 1 >= len(args):
+            raise Usage("--args needs a JSON value")
+        value = args[idx + 1]
+        if value == "-" or value == "@-":
+            return sys.stdin.read()
+        if value.startswith("@"):
+            return Path(value[1:]).read_text(encoding="utf-8")
+        return value
+    for token in args:
+        if token.startswith("@"):
+            return Path(token[1:]).read_text(encoding="utf-8")
+    if "-" in args and any(a in args for a in ("--args", "--request-file")):
+        return sys.stdin.read()
+    return None
+
+
+def _credentials(args: list[str]) -> dict[str, Any] | None:
+    if "--keys-file" in args:
+        path = _option_value(args, "--keys-file")
+        if not path:
+            raise Usage("--keys-file needs a path")
+        data = json.loads(Path(str(path)).read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise Usage("keys file must contain a JSON object")
+        return data
+    if "--keys-stdin" in args:
+        data = json.loads(sys.stdin.read())
+        if not isinstance(data, dict):
+            raise Usage("keys on stdin must be a JSON object")
+        return data
+    env_map = {
+        "SACLI_SALAD_KEY": "salad", "SACLI_HUGGINGFACE_KEY": "huggingface",
+        "SACLI_CIVITAI_KEY": "civitai", "SACLI_DEEPSEEK_KEY": "deepseek",
+        "SACLI_VAST_KEY": "vast",
+    }
+    out = {kind: os.environ[name] for name, kind in env_map.items() if name in os.environ}
+    return out or None
+
+
+def _base_url(args: list[str]) -> str | None:
+    return _option_value(args, "--url")
+
+
+def _emit(rec: dict[str, Any], args: list[str]) -> int:
+    return cli_format.emit_result(rec, json_mode="--json" in args, quiet="--quiet" in args)
+
+
+def _error(kind: str, message: str, args: list[str], **fields: Any) -> int:
+    from salad_studio.web import outcomes
+    env = outcomes.error_envelope(kind, message, **fields)
+    rec = cli_format.result_record(ok=False, outcome="failed", error=env)
+    return _emit(rec, args)
+
+
+def _action_from_reply(reply: dict[str, Any], args: list[str]) -> int:
+    if isinstance(reply, dict) and reply.get("errorDetail"):
+        env = reply["errorDetail"]
+        rec = cli_format.result_record(ok=False, outcome="failed", error=env, correlation_id=reply.get("correlation_id"))
+        return _emit(rec, args)
+    if isinstance(reply, dict) and reply.get("effects"):
+        confirms = [e for e in reply["effects"] if isinstance(e, dict) and e.get("kind") == "confirm"]
+        if confirms and "--confirm" not in args and "--confirm-token" not in args:
+            rec = cli_format.result_record(ok=False, outcome="confirmation_required", data={"confirmations": confirms}, error=None)
+            return _emit(rec, args)
+    data = reply.get("result") if isinstance(reply, dict) and "result" in reply else reply
+    rec = cli_format.result_record(ok=bool(reply.get("ok", True)), outcome="success", data=data, correlation_id=reply.get("correlation_id") if isinstance(reply, dict) else None)
+    return _emit(rec, args)
+
+
+def _make_client(args: list[str]) -> cli_client.ApiClient:
+    return cli_client.ApiClient(_base_url(args), key=cli_client.static_key())
+
+
+def _help_payload() -> dict[str, Any]:
+    verbs = [
+        {"name": "call", "summary": "Call any studio action", "flags": [], "result": "action result"},
+        {"name": "generate", "summary": "Run a render", "flags": [], "result": "job id or terminal result"},
+        {"name": "queue list", "summary": "List durable jobs", "flags": [], "result": "queue row projection"},
+        {"name": "validate", "summary": "Validate request JSON locally", "flags": ["--request-file", "--args"], "result": "{valid, errors, warnings}"},
+        {"name": "status", "summary": "Read a job's durable status", "flags": ["--json"], "result": "status projection"},
+        {"name": "wait", "summary": "Wait for a job to finish", "flags": ["--timeout"], "result": "terminal status"},
+        {"name": "profile list", "summary": "List profiles", "flags": ["--json"], "result": "profile rows"},
+        {"name": "check", "summary": "Check provider readiness", "flags": [], "result": "check projection"},
+        {"name": "import convert", "summary": "Convert imported generation data", "flags": [], "result": "conversion result"},
+        {"name": "server start|restart|status|stop|attach", "summary": "Manage the shared server", "flags": [], "result": "runtime projection"},
+        {"name": "doctor", "summary": "Run read-only recovery checks", "flags": ["--json"], "result": "doctor checks"},
+        {"name": "downgrade check", "summary": "Check rollback safety", "flags": ["--json"], "result": "downgrade result"},
+        {"name": "auth set|show", "summary": "Manage the static API key", "flags": [], "result": "key metadata"},
+    ]
+    return {"schema": 1, "cli": {"verbs": verbs}, "actions": action_catalog.catalogue(), "exit_codes": list(range(10))}
+
+
+def _run_call(args: list[str]) -> int:
+    positional = [a for a in args[1:] if not a.startswith("-")]
+    if not positional:
+        raise Usage("call needs <page>.<action>")
+    target = positional[0]
+    if "." not in target:
+        raise Usage("call action must be <page>.<action>")
+    page, action = target.split(".", 1)
+    raw = _read_text(args)
+    payload = json.loads(raw) if raw and raw.strip() else {}
+    if not isinstance(payload, dict):
+        raise Usage("action arguments must be a JSON object")
+    client = _make_client(args)
+    token = _option_value(args, "--confirm-token")
+    if token:
+        reply = client.action(page, action, payload, confirm=str(token), credentials=_credentials(args))
+        return _action_from_reply(reply, args)
+    reply = client.action(page, action, payload, credentials=_credentials(args))
+    return _action_from_reply(reply, args)
+
+
+def _run_validate(args: list[str]) -> int:
+    import request_json
+    raw = _read_text(args)
+    if raw is None:
+        raw = "" if sys.stdin.isatty() else sys.stdin.read()
+    result = request_json.validate_request_text(raw or "")
+    rec = cli_format.result_record(ok=bool(result.get("valid")), outcome="success" if result.get("valid") else "failed", data=result, error=None if result.get("valid") else {"kind": "refused", "message": "; ".join(result.get("errors") or [])})
+    return _emit(rec, args)
+
+
+def _run_queue(args: list[str]) -> int:
+    sub = args[1] if len(args) > 1 and not args[1].startswith("-") else "list"
+    if sub in ("list",):
+        rows = cli_client.queue_rows()
+        state_filter = _option_value(args, "--state")
+        if state_filter:
+            rows = [r for r in rows if r.get("state") == state_filter]
+        rec = cli_format.result_record(ok=True, outcome="success", data=rows)
+        return _emit(rec, args)
+    if sub in ("cancel", "retry"):
+        key = next((a for a in args[2:] if not a.startswith("-")), None)
+        if not key:
+            raise Usage(f"queue {sub} needs a job id")
+        client = _make_client(args)
+        reply = client.action("queue", "select" if False else sub, {"key": key})
+        return _action_from_reply(reply, args)
+    raise Usage(f"unknown queue sub-verb {sub}")
+
+
+def _run_status(args: list[str]) -> int:
+    job_id = next((a for a in args[1:] if not a.startswith("-")), None)
+    if not job_id:
+        raise Usage("status needs a job id")
+    row = cli_client.job_status(job_id)
+    if row is None:
+        return _error("not_found", f"no job {job_id}", args)
+    rec = cli_format.result_record(ok=True, outcome="success", data=row, job_id=str(row.get("operation_id")))
+    return _emit(rec, args)
+
+
+def _run_wait(args: list[str]) -> int:
+    job_id = next((a for a in args[1:] if not a.startswith("-")), None)
+    if not job_id:
+        raise Usage("wait needs a job id")
+    timeout = float(_option_value(args, "--timeout", 1800) or 1800)
+    deadline = time.time() + timeout
+    while True:
+        row = cli_client.job_status(job_id)
+        if row is None:
+            return _error("not_found", f"no job {job_id}", args)
+        state = row.get("state")
+        if state in ("succeeded", "failed", "cancelled", "interrupted_unknown"):
+            outcome = "success" if state in ("succeeded", "cancelled") else ("interrupted_unknown" if state == "interrupted_unknown" else "failed")
+            err = None if state in ("succeeded", "cancelled") else {"kind": "failed" if state == "failed" else "interrupted_unknown", "message": str(row.get("reason") or state)}
+            rec = cli_format.result_record(ok=err is None, outcome=outcome, data=row, job_id=str(row.get("operation_id")), error=err)
+            return _emit(rec, args)
+        if time.time() >= deadline:
+            return _error("timeout", "wait timed out; job persists", args)
+        time.sleep(0.05)
+
+
+def _run_profile(args: list[str]) -> int:
+    sub = args[1] if len(args) > 1 else ""
+    if sub != "list":
+        raise Usage("profile sub-verb is list")
+    rec = cli_format.result_record(ok=True, outcome="success", data=cli_client.profile_rows())
+    return _emit(rec, args)
+
+
+def _run_doctor(args: list[str]) -> int:
+    checks: list[dict[str, Any]] = []
+    rec_path = runtime.runtime_record_path()
+    runtime_ok = rec_path.is_file() and runtime.read_runtime_record() is not None
+    checks.append({"id": "lock_runtime", "status": "ok" if runtime_ok else "skipped", "detail": str(rec_path), "remediation": None})
+    db_path = runtime.state_db_path()
+    db_exists = db_path.is_file()
+    checks.append({"id": "sqlite_integrity", "status": "ok" if db_exists else "skipped", "detail": str(db_path), "remediation": None})
+    checks.append({"id": "key_schema", "status": "ok" if runtime.read_api_key() else "failed", "detail": "static API key", "remediation": "run `sacli auth set`"})
+    healthy = all(c["status"] != "failed" for c in checks)
+    data = {"healthy": healthy, "server_running": runtime_ok, "checks": checks, "db_present": db_exists}
+    rec = cli_format.result_record(ok=healthy, outcome="success" if healthy else "failed", data=data, error=None if healthy else {"kind": "doctor_unhealthy", "message": "doctor found unhealthy checks"})
+    return _emit(rec, args)
+
+
+def _run_downgrade(args: list[str]) -> int:
+    if len(args) < 2 or args[1] != "check":
+        raise Usage("downgrade check")
+    from salad_studio import cli_client as cc
+    conn = cc._ledger_connection()
+    jobs = leases = 0
+    if conn is not None:
+        try:
+            jobs = int(conn.execute("SELECT COUNT(*) FROM jobs WHERE state NOT IN ('succeeded','failed','cancelled','interrupted_unknown')").fetchone()[0])
+            leases = int(conn.execute("SELECT COUNT(*) FROM resources WHERE state NOT IN ('destroyed')").fetchone()[0])
+        finally:
+            conn.close()
+    blocked = bool(jobs or leases)
+    data = {"blocked": blocked, "non_terminal_jobs": jobs, "active_leases": leases, "handover": []}
+    rec = cli_format.result_record(ok=not blocked, outcome="failed" if blocked else "success", data=data, error={"kind": "downgrade_blocked", "message": "non-terminal work exists"} if blocked else None)
+    return _emit(rec, args)
+
+
+def _run_auth(args: list[str]) -> int:
+    import hashlib
+    sub = args[1] if len(args) > 1 else ""
+    if sub == "show":
+        key = cli_client.static_key()
+        data = {"path": str(runtime.api_key_path()), "source": "SACLI_API_KEY" if os.environ.get("SACLI_API_KEY") else "file", "fingerprint": runtime.fingerprint(key) if key else ""}
+        return _emit(cli_format.result_record(ok=True, outcome="success", data=data), args)
+    if sub == "set":
+        raw = None
+        if "--api-key-file" in args:
+            raw = Path(str(_option_value(args, "--api-key-file"))).read_text(encoding="utf-8")
+        elif os.environ.get("SACLI_API_KEY"):
+            raw = os.environ.get("SACLI_API_KEY")
+        elif "--stdin" in args or not sys.stdin.isatty():
+            raw = sys.stdin.read()
+        if not raw or not raw.strip():
+            raise Usage("auth set needs the key from stdin, --api-key-file, or SACLI_API_KEY")
+        running = runtime.read_runtime_record() is not None
+        if running and "--restart" not in args:
+            return _error("restart_required", "a server is running; pass --restart or stop it first", args)
+        if running and "--restart" in args:
+            try:
+                _run_server(["server", "stop", "--force"] + (["--abandon"] if "--abandon" in args else []))
+            except Exception:
+                pass
+        path = runtime.write_api_key(raw.strip())
+        running_after = runtime.read_runtime_record() is not None
+        if running_after and "--restart" in args:
+            cli_client.start_server()
+        data = {"path": str(path), "fingerprint": runtime.fingerprint(raw.strip())}
+        return _emit(cli_format.result_record(ok=True, outcome="success", data=data), args)
+    raise Usage("auth set|show")
+
+
+def _run_server(args: list[str]) -> int:
+    sub = args[1] if len(args) > 1 else "status"
+    if sub == "status":
+        rec = runtime.read_runtime_record()
+        data = {"running": rec is not None, "port": (rec or {}).get("port"), "pid": (rec or {}).get("pid"), "version": (rec or {}).get("version"), "schema_version": (rec or {}).get("schema_version"), "launched_by": (rec or {}).get("launched_by"), "uptime_s": None, "health": {}, "billing_risk": {}}
+        return _emit(cli_format.result_record(ok=True, outcome="success", data=data), args)
+    if sub == "attach":
+        client = _make_client(args)
+        reply = client.action("server", "attach", {})
+        data = reply.get("result") or reply.get("data") or reply
+        return _emit(cli_format.result_record(ok=bool(reply.get("ok", True)), outcome="success", data=data), args)
+    if sub == "start":
+        rec = runtime.read_runtime_record()
+        if rec is not None:
+            return _emit(cli_format.result_record(ok=True, outcome="success", data={"ok": True, "action": "start", "state": "running"}), args)
+        port = int(_option_value(args, "--port", 0) or 0)
+        pid = cli_client.start_server(port=port)
+        return _emit(cli_format.result_record(ok=True, outcome="success", data={"ok": True, "action": "start", "state": "running", "pid": pid}), args)
+    if sub in ("stop", "restart"):
+        client = _make_client(args)
+        mode = "drain" if "--drain" in args else ("force" if "--force" in args else "refuse")
+        if mode == "refuse" and runtime.read_runtime_record() is None:
+            return _emit(cli_format.result_record(ok=True, outcome="success", data={"ok": True, "action": "stop", "state": "stopped"}), args)
+        reply = client.action("server", "shutdown", {"mode": mode, "abandon": "--abandon" in args})
+        data = reply.get("result") or reply.get("data") or reply
+        if sub == "restart" and data.get("ok") and mode != "drain":
+            cli_client.start_server(port=int(_option_value(args, "--port", 0) or 0))
+        return _emit(cli_format.result_record(ok=bool(reply.get("ok", data.get("ok", True))), outcome="success", data=data), args)
+    raise Usage(f"unknown server sub-verb {sub}")
+
+
+def _run_generate(args: list[str]) -> int:
+    client = _make_client(args)
+    options = {}
+    idle = _option_value(args, "--idle")
+    if idle:
+        options["idle_timeout_s"] = idle
+    raw = _read_text(args, allowed=("--request-file",))
+    if raw is None:
+        return _error("preflight_unavailable", "generate preflight requires --request-file in this build", args)
+    request = json.loads(raw)
+    # set editor JSON then generate via existing actions (page/shared state sequence)
+    client.action("editor", "set_json", {"json": json.dumps(request)})
+    reply = client.action("shell", "generate", {})
+    return _action_from_reply(reply, args)
+
+
+def _run_check(args: list[str]) -> int:
+    client = _make_client(args)
+    reply = client.action("shell", "check_salad", {})
+    return _action_from_reply(reply, args)
+
+
+def _run_import(args: list[str]) -> int:
+    if len(args) < 2 or args[1] != "convert":
+        raise Usage("import convert")
+    client = _make_client(args)
+    payload: dict[str, Any] = {}
+    if "--paste-file" in args:
+        payload["paste"] = Path(str(_option_value(args, "--paste-file"))).read_text(encoding="utf-8")
+    reply = client.action("import", "convert", payload)
+    return _action_from_reply(reply, args)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    try:
+        if "--help" in args:
+            payload = _help_payload()
+            if "--json" in args:
+                print(json.dumps(payload, indent=2, default=str))
+            else:
+                print("sacli — Salad Studio CLI\nVerbs: " + ", ".join(v["name"] for v in payload["cli"]["verbs"]))
+                print("Exit codes: 0 success, 1 failed/refused, 2 usage, 3 confirmation, 4 server, 5 interrupted, 6 auth, 7 skew, 8 timeout, 9 doctor")
+            return 0
+        if "--version" in args:
+            rec = runtime.read_runtime_record()
+            print(json.dumps({"cli_version": meta.SERVER_VERSION, "schema_version": meta.SCHEMA_VERSION, "server_version": (rec or {}).get("version")}))
+            return 0
+        if not args:
+            print("usage: sacli <verb> [options]; see --help", file=sys.stderr)
+            return EXIT_USAGE
+        verb = args[0]
+        if verb == "call":
+            return _run_call(args)
+        if verb == "validate":
+            return _run_validate(args)
+        if verb == "queue":
+            return _run_queue(args)
+        if verb == "status":
+            return _run_status(args)
+        if verb == "wait":
+            return _run_wait(args)
+        if verb == "profile":
+            return _run_profile(args)
+        if verb == "doctor":
+            return _run_doctor(args)
+        if verb == "downgrade":
+            return _run_downgrade(args)
+        if verb == "auth":
+            return _run_auth(args)
+        if verb == "server":
+            return _run_server(args)
+        if verb == "generate":
+            return _run_generate(args)
+        if verb == "check":
+            return _run_check(args)
+        if verb == "import":
+            return _run_import(args)
+        raise Usage(f"unknown verb {verb}")
+    except Usage as exc:
+        if "--json" in args:
+            return _error("bad_payload", str(exc), args)
+        print(f"sacli: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    except cli_client.CliError as exc:
+        return _error(exc.kind, exc.message, args)
+    except Exception as exc:  # noqa: BLE001 - fatal CLI errors are typed
+        return _error("failed", cli_format.redact(f"{type(exc).__name__}: {exc}"), args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

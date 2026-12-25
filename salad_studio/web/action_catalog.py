@@ -111,6 +111,8 @@ def specs() -> dict[str, ActionSpec]:
 
 
 def catalogue() -> list[dict[str, Any]]:
+    if not _SPECS:
+        build_specs()
     return [spec.as_dict() for _, spec in sorted(_SPECS.items())]
 
 

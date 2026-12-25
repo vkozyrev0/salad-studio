@@ -94,6 +94,9 @@ class WebEngine:
                                     pending=ctx.is_pending, action=action)
         self._note(ctx)
         reply = self._reply(page, ok=True, effects=ctx.effects, pending=ctx.is_pending, action=action)
+        if page == "server" and result.data is not None:
+            reply["result"] = result.data
+            reply["data"] = result.data
         if ctx.is_pending:
             reply["id"] = ctx.pending_id
         return 200, reply

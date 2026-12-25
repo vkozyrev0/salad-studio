@@ -13,6 +13,8 @@ import webbrowser
 from collections.abc import Callable
 from pathlib import Path
 
+import studio_meta as meta
+from salad_studio.web import runtime
 from salad_studio.web.core import Core
 from salad_studio.web.engine import WebEngine
 from salad_studio.web.events import Hub
@@ -56,9 +58,16 @@ class Studio:
         if self._serving:
             self.server.shutdown()
         self.server.server_close()
+        if getattr(self, "_runtime_record_written", False):
+            try:
+                from salad_studio.web import runtime as _runtime
+                _runtime.remove_runtime_record()
+            except Exception:
+                pass
         self.core.stop()
 
     _serving = False
+    _runtime_record_written = False
 
     def serve(self, port: int = 0) -> int:
         """Bind, send a background thread's answers, and hand the loop to the caller.
@@ -68,15 +77,25 @@ class Studio:
         """
         port = self.server.start(port=port)
         self.shell.run_token = self.server.run_token
-        # The shell read the gallery before there was a token, so the plate
-        # URLs it holds carry none; read it once more now that there is one.
         self.shell.refresh_plates()
+        if getattr(self.server, "api_key", None) or __import__("os").environ.get(runtime.STORE_ROOT_ENV):
+            import os as _os, sys as _sys, time as _time
+            from salad_studio.web.app import ROOT as _ROOT
+            record = {
+                "port": port, "pid": _os.getpid(), "version": meta.SERVER_VERSION,
+                "schema_version": meta.SCHEMA_VERSION, "log_path": "",
+                "launched_by": getattr(self.shell, "launched_by", "ui"),
+                "started_at": _time.time(), "code_root": str(_ROOT),
+                "python_exe": _sys.executable, "ui_build_digest": "",
+            }
+            runtime.write_runtime_record(record)
+            self._runtime_record_written = True
         self._serving = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         return port
 
 
-def build(*, dist: Path | None = DIST, timers: bool = True, probe_after_ms: int = 500) -> Studio:
+def build(*, dist: Path | None = DIST, timers: bool = True, probe_after_ms: int = 500, api_key: str | None = None) -> Studio:
     """Assemble a studio without serving it yet. Timers off keeps a test off the network.
 
     ``probe_after_ms`` is how long after start the studio asks Salad and
@@ -106,7 +125,7 @@ def build(*, dist: Path | None = DIST, timers: bool = True, probe_after_ms: int 
     engine = WebEngine(shell)
     shell.engine = engine
     server = StudioServer(shell.controllers.table, dist=dist, log=shell.services.log,
-                          engine=engine, hub=hub)
+                          engine=engine, hub=hub, api_key=api_key)
     shell.server = server
     server_actions.register_server_actions(shell.controllers.table, shell)
     return Studio(core, hub, shell, server)
@@ -184,13 +203,15 @@ def _ng_build() -> bool:
     return True
 
 
-def run(port: int = 0, *, open_browser: bool = True, dist: Path | None = DIST) -> None:
+def run(port: int = 0, *, open_browser: bool = True, dist: Path | None = DIST, launched_by: str = "ui") -> None:
     """Serve until interrupted, then stop the timers and the thread."""
     # A page opened without the token asks for its first state at once, so a
     # missing build would otherwise answer that request instead of the page.
     if dist is not None and build_page():
         print("Salad Studio: built the page in ui/dist", flush=True)
-    studio = build(dist=dist)
+    key = runtime.ensure_api_key()
+    studio = build(dist=dist, api_key=key)
+    studio.shell.launched_by = launched_by
     studio.serve(port=port)
     # The URL carries the run token; a page opened without it reaches nothing.
     print(f"Salad Studio: {studio.url}", flush=True)

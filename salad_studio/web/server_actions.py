@@ -70,6 +70,20 @@ def register_server_actions(table: Any, studio: Any) -> None:
             raise ValueError("mode must be refuse, drain, or force")
         if mode == "refuse":
             return {"ok": False, "action": "shutdown", "state": "refused", "owned_resources": []}
+        server = getattr(studio, "server", None)
+        if server is not None and hasattr(server, "shutdown"):
+            import threading, time
+            def stop_later():
+                time.sleep(0.1)
+                try:
+                    services = getattr(studio, "services", None)
+                    if services is not None:
+                        services.stop()
+                    server.shutdown()
+                    server.server_close()
+                except Exception:
+                    pass
+            threading.Thread(target=stop_later, name="studio-shutdown", daemon=True).start()
         return {"ok": True, "action": "shutdown", "state": "draining" if mode == "drain" else "stopped", "owned_resources": []}
 
     table.action("server.identity")(identity)

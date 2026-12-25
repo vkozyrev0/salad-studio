@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> None:
             port = int(arg)
     headless = "--headless" in args
     if headless:
-        app.run(port=port, open_browser=False, dist=None)
+        app.run(port=port, open_browser=False, dist=None, launched_by="cli")
     else:
         app.run(port=port, open_browser="--no-open" not in args)
 
